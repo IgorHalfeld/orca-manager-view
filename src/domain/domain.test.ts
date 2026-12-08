@@ -1,0 +1,282 @@
+// The derivation rules (src/domain/flow.ts, messages.ts, snapshot.ts) over fixture CLI output.
+import { assert, test } from 'orca/testing'
+import type { PrInfo, Snapshot, TaskRow, Validation } from '../protocol'
+import { CHAD, NOW, PO, world, type FakeWorld } from '../test/fixtures'
+import { blockedReasons, classifyValidator, deriveSteps, waitNote, type FlowInput } from './flow'
+import { keysIn, linearKey, linearSlug } from './linear'
+import type { RawInputs } from './raw'
+import { applyDelta, buildSnapshot, diffSnapshots, rollupChecks } from './snapshot'
+
+const MIN = 60_000
+const STALE = 20 * MIN
+
+export function inputsOf(w: FakeWorld, withGh = true): RawInputs {
+  const events: RawInputs['events'] = {}
+  for (const [n, list] of Object.entries(w.events)) events[`${PO}#${n}`] = list
+  return {
+    bots: w.bots,
+    items: w.items,
+    chats: w.chats,
+    events,
+    messages: w.messages,
+    workers: w.workers,
+    gates: w.gates,
+    gh: withGh ? Object.fromEntries(Object.entries(w.gh).map(([ref, pr]) => [ref, { pr, at: NOW }])) : {},
+    agentStates: {},
+    errors: []
+  }
+}
+
+const snap = (includeClosed = false, w = world()): Snapshot => buildSnapshot(inputsOf(w), { now: NOW, includeClosed, staleMs: STALE })
+const task = (s: Snapshot, id: string): TaskRow => {
+  const t = s.tasks.find((x) => x.id === id)
+  assert.ok(t, `task ${id} is in the snapshot`)
+  return t!
+}
+const states = (t: TaskRow) => Object.fromEntries(t.steps.map((s) => [s.key, s.state]))
+
+const pr = (over: Partial<PrInfo>): PrInfo => ({
+  ref: 'a/b#1',
+  number: 1,
+  url: 'u',
+  title: 't',
+  state: 'open',
+  checks: 'success',
+  review: 'APPROVED',
+  source: 'orca',
+  checkedAt: NOW,
+  ...over
+})
+const flow = (over: Partial<FlowInput>): FlowInput => ({
+  open: true,
+  status: 'in_progress',
+  linearKey: null,
+  validations: [],
+  prs: [],
+  staleMs: STALE,
+  now: NOW,
+  ...over
+})
+const validation = (over: Partial<Validation>): Validation => ({
+  messageId: 'm',
+  bot: 'MR Code QA',
+  kind: 'code',
+  subject: 's',
+  askedAt: NOW - 5 * MIN,
+  answeredAt: null,
+  ...over
+})
+
+test('Linear keys come from links, PR titles and text, skipping look-alikes', () => {
+  assert.deepEqual(keysIn('UTF-8 and DEV-2699, then DEV-2699 and OPS-12'), ['DEV-2699', 'OPS-12'])
+  const item = world().items[PO][1]
+  assert.equal(linearKey(item), 'DEV-2700')
+  assert.equal(linearKey({ number: 1, title: 'No key', status: 'planned' }, ['Code QA: DEV-1 x']), 'DEV-1')
+  assert.equal(linearSlug(['see https://linear.app/acme/issue/DEV-1/x', 'https://linear.app/acme/issue/DEV-2/y']), 'acme')
+})
+
+test('validators are classified by bot name, then subject, then specialty', () => {
+  assert.equal(classifyValidator('MR Data QA', '', ''), 'schema')
+  assert.equal(classifyValidator('MR Code QA', 'Biz QA: x', ''), 'code')
+  assert.equal(classifyValidator('MR QA', '', ''), 'biz')
+  assert.equal(classifyValidator('Chad PR Review', '', ''), 'review')
+  assert.equal(classifyValidator('Ranger', 'Data QA: new index', ''), 'schema')
+  assert.equal(classifyValidator('Ranger', 'hello', 'Checks every change against the business rules.'), 'biz')
+  assert.equal(classifyValidator('Ranger', 'hello', 'Writes poems.'), 'other')
+})
+
+test('steps: nothing yet is all todo', () => {
+  assert.deepEqual(
+    deriveSteps(flow({})).map((s) => s.state),
+    ['todo', 'todo', 'todo', 'todo', 'todo', 'todo']
+  )
+})
+
+test('steps: validation is active, then blocked once stale, then done', () => {
+  const active = deriveSteps(flow({ validations: [validation({ askedAt: NOW - 5 * MIN })] }))[1]
+  assert.equal(active.state, 'active')
+  assert.equal(active.detail, 'MR Code QA checking code · 5m')
+  assert.equal(active.since, NOW - 5 * MIN)
+  const stale = deriveSteps(flow({ validations: [validation({ askedAt: NOW - 45 * MIN }), validation({ askedAt: NOW - 2 * MIN })] }))[1]
+  assert.equal(stale.state, 'blocked')
+  assert.equal(stale.detail, 'MR Code QA checking code · 45m (+1)')
+  const done = deriveSteps(
+    flow({ validations: [validation({ answeredAt: NOW - MIN }), validation({ kind: 'biz', bot: 'MR QA', answeredAt: NOW - 3 * MIN })] })
+  )[1]
+  assert.equal(done.state, 'done')
+  assert.equal(done.detail, 'code · biz rules')
+  // A PR without any validation seen: skipped, not todo.
+  assert.equal(deriveSteps(flow({ prs: [pr({})] }))[1].state, 'skipped')
+})
+
+test('steps: PR, checks, review and merge follow the PR states', () => {
+  const s = (prs: PrInfo[]) => deriveSteps(flow({ linearKey: 'DEV-1', prs })).map((x) => x.state)
+  assert.deepEqual(s([pr({ state: 'draft', checks: 'pending', review: 'REVIEW_REQUIRED' })]), ['done', 'skipped', 'active', 'active', 'active', 'todo'])
+  assert.deepEqual(s([pr({ checks: 'failure', review: 'CHANGES_REQUESTED' })]), ['done', 'skipped', 'done', 'blocked', 'blocked', 'todo'])
+  assert.deepEqual(s([pr({ checks: null, review: null })]), ['done', 'skipped', 'done', 'todo', 'skipped', 'todo'])
+  assert.deepEqual(s([pr({ checks: 'neutral' })]), ['done', 'skipped', 'done', 'done', 'done', 'todo'])
+  assert.deepEqual(s([pr({ state: 'merged' })]), ['done', 'skipped', 'done', 'done', 'done', 'done'])
+  assert.deepEqual(s([pr({ state: 'merged' }), pr({ ref: 'a/b#2', number: 2 })]), ['done', 'skipped', 'done', 'done', 'done', 'active'])
+  assert.deepEqual(s([pr({ state: 'closed' })]), ['done', 'skipped', 'skipped', 'todo', 'todo', 'todo'])
+  assert.equal(deriveSteps(flow({ prs: [pr({})] }))[0].state, 'skipped')
+})
+
+test('blocked reasons: owner, wait note, gate, stale question, escalation, checks, changes; none when closed', () => {
+  const input = {
+    open: true,
+    status: 'needs_you',
+    question: 'Ship it?',
+    waitNote: null,
+    updatedAt: NOW,
+    questions: [
+      { from: 'a', to: 'b', subject: 'old', at: NOW - 30 * MIN },
+      { from: 'a', to: 'b', subject: 'new', at: NOW - MIN }
+    ],
+    escalations: [{ from: 'worker x', subject: 'Worker stopped without reporting', at: NOW }],
+    gates: [{ question: 'Deploy?', at: null }],
+    prs: [pr({ number: 7, checks: 'failure', review: 'CHANGES_REQUESTED' }), pr({ number: 8, state: 'merged', checks: 'failure' })],
+    staleMs: STALE,
+    now: NOW
+  }
+  assert.deepEqual(
+    blockedReasons(input).map((b) => b.text),
+    [
+      'Needs you: Ship it?',
+      'Gate: Deploy?',
+      'No answer for 30m: a → b: old',
+      'Escalation from worker x: Worker stopped without reporting',
+      'Checks failing on #7',
+      'Changes requested on #7'
+    ]
+  )
+  assert.deepEqual(blockedReasons({ ...input, open: false }), [])
+  assert.deepEqual(blockedReasons({ ...input, status: 'waiting', waitNote: 'Friday', questions: [], escalations: [], gates: [], prs: [] }), [
+    { kind: 'waiting', text: 'Waiting: Friday', since: NOW }
+  ])
+  assert.equal(waitNote({ note: 'x' }), 'x')
+  assert.equal(waitNote('y'), 'y')
+  assert.equal(waitNote(null), null)
+})
+
+test('gh check rollups', () => {
+  assert.equal(rollupChecks([]), null)
+  assert.equal(rollupChecks([{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'IN_PROGRESS', conclusion: null }]), 'pending')
+  assert.equal(rollupChecks([{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'COMPLETED', conclusion: 'TIMED_OUT' }]), 'failure')
+  assert.equal(rollupChecks([{ status: 'COMPLETED', conclusion: 'SKIPPED' }]), 'neutral')
+  assert.equal(rollupChecks([{ state: 'SUCCESS' }, { status: 'COMPLETED', conclusion: 'NEUTRAL' }]), 'success')
+})
+
+test('snapshot: the needs-you task with a PR whose review now requests changes', () => {
+  const t = task(snap(), `${PO}#240`)
+  assert.equal(t.linearKey, 'DEV-2699')
+  assert.equal(t.linearUrl, 'https://linear.app/acme/issue/DEV-2699')
+  assert.deepEqual(t.chat, { id: '11111111-0000-4000-8000-000000000001', title: 'Story check hand-over', home: false })
+  assert.deepEqual(states(t), { ticket: 'done', validation: 'done', pr: 'done', checks: 'done', review: 'blocked', merged: 'todo' })
+  // Matched by the PR number in a chat-to-chat subject, answered in its thread.
+  assert.deepEqual(
+    t.validations.map((v) => [v.bot, v.kind, v.answeredAt]),
+    [[CHAD, 'review', NOW - 55 * MIN]]
+  )
+  assert.deepEqual(
+    t.blocked.map((b) => b.kind),
+    ['needs_you', 'changes']
+  )
+  assert.equal(t.blocked[0].text, 'Needs you: Re-send the 17:00 alert when it skips?')
+  assert.equal(t.prs[0].source, 'gh')
+  assert.deepEqual(
+    t.comments.map((c) => c.text),
+    ['Copilot: fix 5 of 6 comments.', 'Chad: safe to merge once tests are green.']
+  )
+})
+
+test('snapshot: worker mail, a stale validator, a gate and failing checks', () => {
+  const t = task(snap(), `${PO}#241`)
+  assert.equal(t.linearUrl, 'https://linear.app/acme/issue/DEV-2700')
+  assert.deepEqual(states(t), { ticket: 'done', validation: 'blocked', pr: 'done', checks: 'blocked', review: 'skipped', merged: 'todo' })
+  assert.deepEqual(
+    t.validations.map((v) => [v.bot, v.kind, v.answeredAt !== null]),
+    [
+      ['MR QA', 'biz', true],
+      ['MR Code QA', 'code', false]
+    ]
+  )
+  assert.equal(t.steps[1].detail, 'MR Code QA checking code · 45m')
+  assert.deepEqual(
+    t.blocked.map((b) => b.text),
+    [
+      'Gate: Ship strict-on-send before the deploy freeze?',
+      'No answer for 45m: worker: Make queue messages strict on s… → MR Code QA: Code QA: DEV-2700 strict on send (#2160)',
+      'Checks failing on #2160'
+    ]
+  )
+})
+
+test('snapshot: a fresh chat validating with Data QA, a waiting item, and the validator bot’s own item', () => {
+  const s = snap()
+  const fresh = task(s, `${PO}#242`)
+  assert.deepEqual(states(fresh), { ticket: 'todo', validation: 'active', pr: 'todo', checks: 'todo', review: 'todo', merged: 'todo' })
+  assert.equal(fresh.steps[1].detail, 'MR Data QA checking schema · 5m')
+  assert.deepEqual(fresh.blocked, [])
+  assert.deepEqual(
+    task(s, `${PO}#243`).blocked.map((b) => b.text),
+    ['Waiting: Owner creates the 6 secrets in GitHub']
+  )
+  const chad = task(s, `${CHAD}#300`)
+  assert.equal(chad.linearKey, 'DEV-2699')
+  assert.deepEqual(
+    chad.blocked.map((b) => b.kind),
+    ['changes']
+  )
+})
+
+test('snapshot: closed items only with recent scope, and only the last 3 days', () => {
+  assert.equal(snap().tasks.some((t) => !t.open), false)
+  const ids = snap(true).tasks.map((t) => t.id)
+  assert.ok(ids.includes(`${PO}#200`))
+  assert.ok(!ids.includes(`${PO}#150`))
+  // Open first, blocked before the rest, newest change first.
+  assert.deepEqual(ids, [`${PO}#240`, `${PO}#241`, `${PO}#243`, `${CHAD}#300`, `${PO}#242`, `${PO}#244`, `${PO}#200`])
+})
+
+test('snapshot: feed is newest first with readable endpoints and the matched task', () => {
+  const feed = snap().feed
+  assert.equal(feed.length, 9)
+  assert.deepEqual(feed[0], {
+    id: 'm9',
+    type: 'question',
+    from: 'MR Product Owner · Sector lead wait',
+    to: 'MR Data QA',
+    subject: 'Data QA: sector lead wait record',
+    at: NOW - 5 * MIN,
+    taskId: `${PO}#242`,
+    answered: false
+  })
+  const byId = Object.fromEntries(feed.map((e) => [e.id, e]))
+  assert.equal(byId.m7.to, 'MR Product Owner (coordinator)')
+  assert.equal(byId.m3.taskId, `${PO}#240`)
+  assert.equal(byId.m2.answered, true)
+})
+
+test('snapshot: without gh, Orca’s cached PR state is used', () => {
+  const s = buildSnapshot(inputsOf(world(), false), { now: NOW, includeClosed: false, staleMs: STALE })
+  const t = task(s, `${PO}#240`)
+  assert.equal(t.prs[0].source, 'orca')
+  assert.equal(t.steps[4].state, 'active')
+})
+
+test('deltas carry only what changed and rebuild the same snapshot', () => {
+  const a = snap()
+  assert.equal(diffSnapshots(a, { ...a }), null)
+  const w = world()
+  w.items[PO] = w.items[PO].filter((i) => i.number !== 244)
+  w.items[PO][0] = { ...w.items[PO][0], status: 'in_progress', question: null }
+  const b = buildSnapshot(inputsOf(w), { now: NOW, includeClosed: false, staleMs: STALE })
+  const delta = diffSnapshots(a, b)!
+  assert.deepEqual(
+    delta.upserts.map((t) => t.id),
+    [`${PO}#240`]
+  )
+  assert.deepEqual(delta.removed, [`${PO}#244`])
+  assert.equal(delta.feed, null)
+  assert.deepEqual(applyDelta(a, delta), b)
+})
