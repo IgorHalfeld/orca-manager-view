@@ -371,7 +371,7 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   const arcH = (span: number) => 10 + 8 * Math.min(3, span - 1)
   const tallest = list.filter((p) => p.b - p.a > 1).reduce((h, p) => Math.max(h, arcH(p.b - p.a)), 0)
   const waitLabel = list.some((p) => p.waitingSince !== null)
-  const arcSpace = Math.max(6, Math.ceil(tallest * 0.75) + (waitLabel ? 14 : 4))
+  const arcSpace = Math.max(6, Math.ceil(tallest * 0.75) + (waitLabel ? 18 : 4))
   const cy = top + SIZE.headH + arcSpace + SIZE.chatR
   const side = (nd: LaneNode, toward: 1 | -1) => nd.x + toward * ((nd.pill ? nd.pill.w / 2 : nd.r) + 3)
   const topOf = (nd: LaneNode) => cy - (nd.pill ? SIZE.pillH / 2 : nd.r) - 1

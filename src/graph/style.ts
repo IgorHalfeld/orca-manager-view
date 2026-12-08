@@ -17,18 +17,24 @@ label.toggle { display: inline-flex; gap: 4px; align-items: center; color: var(-
 .tabs { display: flex; gap: 2px; margin-left: auto; }
 .tabs button { border-radius: 6px; background: transparent; }
 .tabs button[aria-selected="true"] { background: var(--orca-accent); color: var(--orca-accent-foreground); }
-.graph { display: block; overflow: visible; }
-.lane .rule { stroke: var(--orca-border); stroke-width: 1; }
-.lane-head { cursor: pointer; outline: none; }
-.toggle { cursor: pointer; outline: none; }
-.toggle .hit { fill: transparent; }
-.toggle:hover .hit, .toggle:focus .hit { fill: var(--orca-accent); opacity: .5; }
-.chevron { fill: none; stroke: var(--orca-muted-foreground); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.lane-head .hit { fill: transparent; }
-.lane-head:hover .hit, .lane-head:focus .hit { fill: var(--orca-accent); opacity: .5; }
-.lane-head .key { font-size: 12px; font-weight: 600; fill: var(--orca-foreground); }
-.lane-head .title { font-size: 12px; fill: var(--orca-foreground); }
-.lane-head .age { font-size: 10px; fill: var(--orca-muted-foreground); text-anchor: end; }
+.graph { display: block; overflow: visible; margin-top: 2px; }
+.defs { position: absolute; }
+/* Lanes as cards, like the PR Reviews panel: border, radius, card background, a ghost caret button. */
+.lanes { display: flex; flex-direction: column; gap: 8px; }
+.lane-card { border: 1px solid var(--orca-border); border-radius: var(--orca-radius, 8px); background: var(--orca-card); padding: 8px 10px; }
+.lane-top { display: flex; gap: 4px; align-items: flex-start; }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; background: transparent; border-radius: 6px; color: var(--orca-muted-foreground); flex: none; }
+.icon-btn:hover { background: var(--orca-accent); color: var(--orca-foreground); }
+.icon-btn:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 1px; }
+.caret path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.lane-text { min-width: 0; flex: 1; cursor: pointer; outline: none; padding-top: 2px; }
+.lane-text:focus-visible { outline: 2px solid var(--orca-ring); border-radius: 4px; }
+.lane-title { font-size: 12px; line-height: 1.35; }
+.lane-title b { font-weight: 600; margin-right: 2px; }
+.lane-text:hover .lane-title span:last-child { text-decoration: underline; text-underline-offset: 2px; }
+.lane-meta { font-size: 11px; color: var(--orca-muted-foreground); margin-top: 1px; }
+.lane-summary { font-size: 10px; color: var(--orca-muted-foreground); margin-top: 2px; }
+.lane-title .dot { margin-right: 6px; }
 .state.you, .ring.you { fill: var(--you); stroke: var(--you); }
 .state.blocked, .ring.blocked { fill: var(--blocked); stroke: var(--blocked); }
 .state.running, .ring.running { fill: var(--running); stroke: var(--running); }

@@ -1,7 +1,7 @@
 // The diagram and the Details list as HTML strings. Pure, so Node tests can read what is drawn.
 // The question a task asks its owner is never drawn: "needs you" is a marker that opens the chat.
 import type { Step, TaskRow } from '../protocol'
-import { ago, SIZE, type ChipState, type Graph, type Lane, type LaneNode } from './model'
+import { ago, SIZE, waitsOn, type ChipState, type Graph, type Lane, type LaneNode } from './model'
 
 export const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
@@ -41,25 +41,35 @@ function nodeSvg(n: LaneNode, cy: number, taskId: string): string {
   return `<g class="node ${n.kind}"${open}${pr}>${tip}${ring}${shape}${lines}</g>`
 }
 
+/** Up caret while open (collapse), down caret while folded (expand), as in the PR Reviews panel. */
+const caret = (open: boolean) =>
+  `<svg class="caret" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="${open ? 'M3.5 8.5L7 5l3.5 3.5' : 'M3.5 5.5L7 9l3.5-3.5'}"/></svg>`
+
+/** "MR Product Owner · needs you · waits on MR Code QA · 6 messages · moved 4m ago". */
+function metaLine(l: Lane): string {
+  const t = l.task
+  const at = l.nodes.find((n) => n.ring)
+  // Named from the task's messages, so it reads the same when the node is folded into "+N".
+  const end = at ? t.flow.flatMap((m) => [m.from, m.to]).find((e) => e.key === waitsOn(t)) : undefined
+  const where = !at ? '' : at.kind === 'pr' ? 'CI' : at.kind === 'review' ? 'review' : end ? (end.kind === 'worker' ? 'a worker' : end.bot ?? end.label) : at.line1 || at.line2
+  const parts = [t.bot, STATE_TEXT[l.state]]
+  if (where && l.state !== 'done') parts.push(at!.key === (t.chat ? `chat:${t.chat.id}` : '') ? (l.state === 'you' ? 'in its chat' : '') : `waits on ${where}`)
+  if (t.flow.length) parts.push(`${t.flow.length} message${t.flow.length === 1 ? '' : 's'}`)
+  parts.push(`moved ${l.head.age} ago`)
+  return parts.filter(Boolean).join(' · ')
+}
+
+/** Folded: the lane in one line, "Home → Product Owner → Code QA → #2160 ✗". */
+function summaryLine(l: Lane): string {
+  return l.nodes
+    .filter((n) => n.kind !== 'origin' && (!n.stage || n.pill || n.stage === 'done'))
+    .map((n) => n.pill?.text ?? (n.stage ? n.line1 : n.kind === 'more' ? `+${n.line1.slice(1)} more` : n.kind === 'worker' ? 'worker' : n.line1 || n.line2))
+    .filter(Boolean)
+    .join(' → ')
+}
+
 function laneSvg(l: Lane, width: number, now: number): string {
   const t = l.task
-  const y = l.top
-  const fold = l.collapsed ? 'Expand' : 'Collapse'
-  // The chevron folds the lane; the rest of the header opens the task's chat.
-  const toggle =
-    `<g class="toggle" data-toggle="${esc(t.id)}" tabindex="0" role="button" aria-expanded="${!l.collapsed}" aria-label="${esc(`${fold} ${l.head.key}`)}"><title>${fold}</title>` +
-    `<rect class="hit" x="0" y="${y}" width="${SIZE.dotX - 5}" height="${SIZE.headH - 2}"/>` +
-    `<path class="chevron" d="${l.collapsed ? `M${SIZE.pad} ${y + 5} L${SIZE.pad + 4} ${y + 9} L${SIZE.pad} ${y + 13}` : `M${SIZE.pad - 2} ${y + 7} L${SIZE.pad + 2} ${y + 11} L${SIZE.pad + 6} ${y + 7}`}"/></g>`
-  const head =
-    `<g class="lane-head" data-task="${esc(t.id)}" tabindex="0" role="button" aria-label="${esc(`${l.head.key} ${t.title}: ${STATE_TEXT[l.state]}, click to open its chat`)}">` +
-    `<title>${esc(`${l.head.key} · ${t.title}\n${t.bot} · ${STATE_TEXT[l.state]} · click to open its chat`)}</title>` +
-    `<rect class="hit" x="${SIZE.dotX - 5}" y="${y}" width="${width - SIZE.dotX + 5}" height="${SIZE.headH - 2}"/>` +
-    `<circle class="state ${l.state}" cx="${SIZE.dotX}" cy="${y + 9}" r="4"/>` +
-    `<text class="key" x="${SIZE.keyX}" y="${y + 13}">${esc(l.head.key)}</text>` +
-    `<text class="title" x="${l.head.titleX}" y="${y + 13}">${esc(l.head.title)}</text>` +
-    `<text class="age" x="${width - SIZE.pad}" y="${y + 13}">${esc(l.head.age)}</text></g>`
-  const rule = y > SIZE.pad ? `<line class="rule" x1="0" y1="${y - SIZE.laneGap / 2}" x2="${width}" y2="${y - SIZE.laneGap / 2}"/>` : ''
-  if (l.collapsed) return `<g class="lane collapsed ${l.state}" data-lane="${esc(t.id)}">${rule}${toggle}${head}</g>`
   const edges = l.edges
     .map((e) => {
       const kind = e.waitingSince !== null ? 'waiting' : e.recent ? 'recent' : 'plain'
@@ -74,15 +84,38 @@ function laneSvg(l: Lane, width: number, now: number): string {
   const last = l.nodes[l.nodes.length - 1]
   const spine = `<line class="spine" x1="${first.x}" y1="${l.cy}" x2="${last.x}" y2="${l.cy}"/>`
   const nodes = l.nodes.map((n) => nodeSvg(n, l.cy, t.id)).join('')
-  return `<g class="lane ${l.state}" data-lane="${esc(t.id)}">${rule}${toggle}${head}${spine}${edges}${nodes}</g>`
+  // The header is HTML above it: the SVG shows the lane's own rows only, at 1:1 scale.
+  const y0 = l.top + SIZE.headH
+  const h = l.height - SIZE.headH
+  return `<svg class="graph" width="${width}" height="${h}" viewBox="0 ${y0} ${width} ${h}" role="img" aria-label="${esc(`Flow of ${l.head.key}`)}">${spine}${edges}${nodes}</svg>`
 }
 
 /** Bot colours in the palette (CSS classes c0..c7). */
 export const PALETTE = 8
 
-export function renderSvg(g: Graph, now: number): string {
-  const defs = `<defs>${MARK('plain')}${MARK('recent')}${MARK('waiting')}</defs>`
-  return `<svg class="graph" width="${g.width}" height="${g.height}" viewBox="0 0 ${g.width} ${g.height}" role="img" aria-label="Each task's flow between chats and workers">${defs}${g.lanes.map((l) => laneSvg(l, g.width, now)).join('')}</svg>`
+/** One card per task: a caret that folds it, the key and title (opens its chat), a meta line, then its flow. */
+export function renderLanes(g: Graph, now: number): string {
+  const defs = `<svg class="defs" width="0" height="0" aria-hidden="true"><defs>${MARK('plain')}${MARK('recent')}${MARK('waiting')}</defs></svg>`
+  const cards = g.lanes
+    .map((l) => {
+      const t = l.task
+      const open = !l.collapsed
+      const name = `${l.head.key} ${t.title}`
+      return (
+        `<section class="lane-card ${l.state}${open ? '' : ' collapsed'}" data-lane="${esc(t.id)}">` +
+        `<div class="lane-top">` +
+        `<button class="icon-btn" data-toggle="${esc(t.id)}" aria-expanded="${open}" aria-label="${esc(`${open ? 'Collapse' : 'Expand'} ${name}`)}" title="${open ? 'Collapse' : 'Expand'}">${caret(open)}</button>` +
+        `<div class="lane-text" data-open-chat="${esc(t.id)}" data-task-head="${esc(t.id)}" role="button" tabindex="0" title="Open its chat">` +
+        `<div class="lane-title"><span class="dot ${l.state}"></span><b>${esc(l.head.key)}</b> <span>${esc(t.title)}</span></div>` +
+        `<div class="lane-meta">${esc(metaLine(l))}</div>` +
+        (open ? '' : `<div class="lane-summary">${esc(summaryLine(l))}</div>`) +
+        `</div></div>` +
+        (open ? laneSvg(l, g.width, now) : '') +
+        `</section>`
+      )
+    })
+    .join('')
+  return `${defs}<div class="lanes">${cards}</div>`
 }
 
 /** The bot colour legend and the compact row of bots with no open tasks. */

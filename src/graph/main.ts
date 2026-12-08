@@ -3,7 +3,7 @@
 import { applyDelta } from '../domain/snapshot'
 import { STORAGE_KEYS, type Snapshot, type TaskRow } from '../protocol'
 import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, filterTasks, type GraphFilters, type Measure } from './model'
-import { cardHtml, detailsHtml, esc, legendHtml, renderSvg } from './render'
+import { cardHtml, detailsHtml, esc, legendHtml, renderLanes } from './render'
 import { STYLE } from './style'
 
 const FILTERS_KEY = 'graphFilters'
@@ -57,7 +57,8 @@ function render(): void {
   const now = Date.now()
   const s = snapshot
   // Lay out to the panel's real width: sizes stay in px, nothing is stretched.
-  const width = Math.max(240, (app.clientWidth || document.documentElement.clientWidth) - 24)
+  // The panel's padding (24) and a card's padding and border (22).
+  const width = Math.max(220, (app.clientWidth || document.documentElement.clientWidth) - 24 - 22)
   const graph = s ? buildGraph(s, filters, now, width, measure, collapsed) : null
   const bots = s?.bots ?? []
   const botOptions = [`<option value="">All bots</option>`, ...bots.map((b) => `<option value="${esc(b.name)}"${b.name === filters.bot ? ' selected' : ''}>${esc(b.name)}</option>`)]
@@ -65,7 +66,7 @@ function render(): void {
   let view = ''
   if (!s) view = `<p class="muted empty">${loading ? 'Reading bots, items and messages…' : 'Nothing yet.'}</p>`
   else if (tab === 'diagram') {
-    view = graph!.lanes.length ? renderSvg(graph!, now) : `<p class="muted empty">${filters.onlyBlocked ? 'Nothing blocked.' : 'No open tasks.'}</p>`
+    view = graph!.lanes.length ? renderLanes(graph!, now) : `<p class="muted empty">${filters.onlyBlocked ? 'Nothing blocked.' : 'No open tasks.'}</p>`
     view +=
       legendHtml(graph!) +
       `<div class="legend"><span><span class="dot you"></span>needs you</span><span><span class="dot blocked"></span>on a bot or CI</span>` +
@@ -183,7 +184,7 @@ app.addEventListener('click', (ev) => {
     if (t) void openChat(t)
     return
   }
-  const toggle = el.closest('svg [data-toggle]')
+  const toggle = el.closest('[data-toggle]')
   if (toggle) return toggleLane(toggle.getAttribute('data-toggle')!)
   const chatNode = el.closest('svg [data-chat]')
   if (chatNode) return void openChatOf(chatNode.getAttribute('data-bot')!, chatNode.getAttribute('data-chat')!)
@@ -224,11 +225,6 @@ app.addEventListener('change', (ev) => {
 
 app.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Enter' && ev.key !== ' ') return
-  const toggle = (ev.target as Element).closest('svg [data-toggle]')
-  if (toggle) {
-    ev.preventDefault()
-    return toggleLane(toggle.getAttribute('data-toggle')!)
-  }
   const chatNode = (ev.target as Element).closest('svg [data-chat]')
   if (chatNode) {
     ev.preventDefault()
@@ -241,10 +237,10 @@ app.addEventListener('keydown', (ev) => {
   if (t) void openChat(t)
 })
 
-// The hover card on a lane's header: secondary detail, never the owner's question.
+// The hover card on a lane's title: secondary detail, never the owner's question.
 app.addEventListener('mouseover', (ev) => {
-  const chip = (ev.target as Element).closest('svg .lane-head[data-task]')
-  const t = chip ? task(chip.getAttribute('data-task')!) : undefined
+  const chip = (ev.target as Element).closest('[data-task-head]')
+  const t = chip ? task(chip.getAttribute('data-task-head')!) : undefined
   if (!t) return void (card.hidden = true)
   card.innerHTML = cardHtml(t, chipState(t))
   const box = chip!.getBoundingClientRect()

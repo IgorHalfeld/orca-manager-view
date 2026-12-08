@@ -4,7 +4,7 @@ import { buildSnapshot } from '../domain/snapshot'
 import type { Snapshot, TaskRow } from '../protocol'
 import { CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
 import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, fit, type Lane } from './model'
-import { detailsHtml, legendHtml, renderSvg } from './render'
+import { detailsHtml, legendHtml, renderLanes } from './render'
 
 const MIN = 60_000
 const snap = (includeClosed = false): Snapshot => buildSnapshot(inputsOf(world()), { now: NOW, includeClosed, staleMs: 20 * MIN })
@@ -117,8 +117,8 @@ test('bots with no open task sit in one compact row', () => {
 
 test('what is drawn never spells out the owner’s question; chat nodes open their chat', () => {
   const g = graph(DEFAULT_GRAPH_FILTERS, snap(), 900)
-  const svg = renderSvg(g, NOW)
-  assert.ok(svg.includes(`data-task="${PO}#240"`))
+  const svg = renderLanes(g, NOW)
+  assert.ok(svg.includes(`data-open-chat="${PO}#240"`))
   assert.ok(svg.includes(`data-chat="${CHATS.codeHome}" data-bot="MR Code QA"`))
   assert.ok(svg.includes('⏳ 45m'))
   assert.ok(!svg.includes('Re-send the 17:00'))
@@ -139,10 +139,18 @@ test('a collapsed lane is just its header, and the lanes under it move up', () =
   assert.equal(folded.lanes[0].collapsed, true)
   assert.equal(folded.lanes[0].height, 20)
   assert.equal(folded.lanes[1].top, open.lanes[1].top - (open.lanes[0].height - 20))
-  const svg = renderSvg(folded, NOW)
+  const svg = renderLanes(folded, NOW)
   assert.ok(svg.includes(`data-toggle="${id}"`) && svg.includes('aria-expanded="false"'))
-  // Its header still opens the chat; its nodes are not drawn.
+  // Its title still opens the chat; its flow is one summary line, not drawn.
   const lane = svg.slice(svg.indexOf(`data-lane="${id}"`), svg.indexOf(`data-lane="${folded.lanes[1].task.id}"`))
-  assert.ok(lane.includes(`data-task="${id}"`))
+  assert.ok(lane.includes(`data-open-chat="${id}"`))
+  assert.ok(lane.includes('class="lane-summary"') && lane.includes(' → '))
   assert.ok(!lane.includes('class="node'))
+  assert.ok(!svg.slice(svg.indexOf(`data-lane="${folded.lanes[1].task.id}"`)).split('</section>')[0].includes('lane-summary'), 'open lanes have no summary')
+})
+
+test('a card’s meta line names where it waits, even when that chat is folded into +N', () => {
+  const html = renderLanes(graph(), NOW)
+  const card = html.slice(html.indexOf(`data-lane="${PO}#241"`)).split('</section>')[0]
+  assert.ok(card.includes('waits on MR Code QA'), card)
 })
