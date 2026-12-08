@@ -1,4 +1,4 @@
-# Manager View
+# Manager View for Orca
 
 A live diagram of everything your Orca bots are doing. A product-owner bot hands tasks to its chats; those chats ask other bots to check business rules, code and schema, then open PRs. With many tasks at once there are too many chats to follow. This panel shows them all in one place.
 
