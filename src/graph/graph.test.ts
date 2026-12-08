@@ -2,6 +2,7 @@
 import { assert, test } from 'orca/testing'
 import { buildSnapshot } from '../domain/snapshot'
 import type { Snapshot, TaskRow } from '../protocol'
+import { DEMO_NOW, demoSnapshot } from '../test/demo'
 import { CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
 import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, fit, type Lane } from './model'
 import { TYPE } from './tokens'
@@ -154,4 +155,24 @@ test('a card’s meta line names where it waits, even when that chat is folded i
   const html = renderLanes(graph(), NOW)
   const card = html.slice(html.indexOf(`data-lane="${PO}#241"`)).split('</section>')[0]
   assert.ok(card.includes('waits on MR Code QA'), card)
+})
+
+test('the README demo shows one of each thing the diagram draws', () => {
+  const g = buildGraph(demoSnapshot(), DEFAULT_GRAPH_FILTERS, DEMO_NOW, 908, estimate)
+  const byKey = (key: string) => g.lanes.find((l) => l.head.key === key)!
+  const ring = (l: Lane) => l.nodes.filter((n) => n.ring).map((n) => `${n.kind}:${n.ring}`)
+  // Full fan-out first: Home, task chat, worker, three validators and a reviewer, then PR and review.
+  const fan = g.lanes[0]
+  assert.equal(fan.head.key, 'APP-311')
+  assert.deepEqual(fan.nodes.map((n) => n.kind), ['origin', 'chat', 'worker', 'chat', 'chat', 'chat', 'chat', 'pr', 'review', 'merged'])
+  assert.equal(fan.nodes[7].pill?.text, '#482 ✓')
+  assert.equal(fan.nodes[8].pill?.text, 'changes')
+  assert.deepEqual(ring(byKey('APP-318')), ['chat:you'])
+  assert.deepEqual(ring(byKey('APP-322')), ['worker:running'])
+  assert.deepEqual(ring(byKey('APP-326')), ['pr:blocked'])
+  const unanswered = byKey('APP-329')
+  assert.deepEqual(ring(unanswered), ['chat:blocked'])
+  assert.equal(unanswered.edges.filter((e) => e.waitingSince !== null).length, 1)
+  assert.equal(g.lanes.filter((l) => l.edges.length === 0).length, 2)
+  assert.deepEqual([g.needsYou, g.blocked, g.open], [1, 2, 7])
 })
