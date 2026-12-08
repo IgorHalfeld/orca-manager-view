@@ -52,7 +52,9 @@ let watchAbort: AbortController | null = null
  */
 export async function watch(signal: AbortSignal): Promise<void> {
   let failures = 0
+  let quick = 0
   while (!signal.aborted) {
+    const started = Date.now()
     const controller = new AbortController()
     watchAbort = controller
     const stop = () => controller.abort()
@@ -60,6 +62,9 @@ export async function watch(signal: AbortSignal): Promise<void> {
     try {
       await plugin.request('mv.watch', { includeClosed: includeClosed() }, { signal: controller.signal, timeoutMs: 120_000 })
       failures = 0
+      // A worker that answers at once is not holding the watch (an old worker, a stub): stop
+      // rather than spin. Refresh still works.
+      if (Date.now() - started < 1_000 && !controller.signal.aborted && ++quick >= 3) return
     } catch (e) {
       if (signal.aborted) return
       if (!controller.signal.aborted && ++failures >= 3) {

@@ -1,6 +1,6 @@
 // CLI output in the shapes Orca 1.4.292 and gh print with --json, trimmed to what the plugin reads,
 // with made-up content. `fakeRunner` answers the worker's child processes from it.
-import type { RawBot, RawChat, RawGate, RawGhPr, RawItem, RawItemEvent, RawMessage, RawWorker } from '../domain/raw'
+import type { RawInputs, RawBot, RawChat, RawGate, RawGhPr, RawItem, RawItemEvent, RawMessage, RawWorker } from '../domain/raw'
 import type { Run } from '../worker/exec'
 
 export const NOW = 1_796_700_000_000
@@ -312,4 +312,22 @@ export function fakeRunner(w: FakeWorld, options: { fail?: (file: string, args: 
 /** A runner where no CLI exists at all. */
 export const missingCli: Run = async () => {
   throw Object.assign(new Error('spawn orca ENOENT'), { code: 'ENOENT' })
+}
+
+/** The fixture world as one poll would read it, gh answers included unless `withGh` is false. */
+export function inputsOf(w: FakeWorld, withGh = true): RawInputs {
+  const events: RawInputs['events'] = {}
+  for (const [n, list] of Object.entries(w.events)) events[`${PO}#${n}`] = list
+  return {
+    bots: w.bots,
+    items: w.items,
+    chats: w.chats,
+    events,
+    messages: w.messages,
+    workers: w.workers,
+    gates: w.gates,
+    gh: withGh ? Object.fromEntries(Object.entries(w.gh).map(([ref, pr]) => [ref, { pr, at: NOW }])) : {},
+    agentStates: {},
+    errors: []
+  }
 }

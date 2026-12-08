@@ -1,31 +1,14 @@
 // The derivation rules (src/domain/flow.ts, messages.ts, snapshot.ts) over fixture CLI output.
 import { assert, test } from 'orca/testing'
 import type { PrInfo, Snapshot, TaskRow, Validation } from '../protocol'
-import { CHAD, NOW, PO, world, type FakeWorld } from '../test/fixtures'
+import { CHAD, inputsOf, NOW, PO, world } from '../test/fixtures'
 import { blockedReasons, classifyValidator, deriveSteps, waitNote, type FlowInput } from './flow'
 import { keysIn, linearKey, linearSlug } from './linear'
-import type { RawInputs } from './raw'
 import { applyDelta, buildSnapshot, diffSnapshots, rollupChecks } from './snapshot'
 
 const MIN = 60_000
 const STALE = 20 * MIN
 
-export function inputsOf(w: FakeWorld, withGh = true): RawInputs {
-  const events: RawInputs['events'] = {}
-  for (const [n, list] of Object.entries(w.events)) events[`${PO}#${n}`] = list
-  return {
-    bots: w.bots,
-    items: w.items,
-    chats: w.chats,
-    events,
-    messages: w.messages,
-    workers: w.workers,
-    gates: w.gates,
-    gh: withGh ? Object.fromEntries(Object.entries(w.gh).map(([ref, pr]) => [ref, { pr, at: NOW }])) : {},
-    agentStates: {},
-    errors: []
-  }
-}
 
 const snap = (includeClosed = false, w = world()): Snapshot => buildSnapshot(inputsOf(w), { now: NOW, includeClosed, staleMs: STALE })
 const task = (s: Snapshot, id: string): TaskRow => {
