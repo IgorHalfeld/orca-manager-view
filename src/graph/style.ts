@@ -44,7 +44,7 @@ label.toggle { display: inline-flex; gap: 4px; align-items: center; color: var(-
 .state.waiting, .ring.waiting { fill: var(--waiting); stroke: var(--waiting); }
 .state.done, .ring.done { fill: var(--done); stroke: var(--done); }
 .ring { fill: none !important; stroke-width: 2.5; }
-.spine { stroke: var(--orca-border); stroke-width: 1; stroke-dasharray: 1 3; }
+.spine { fill: none; stroke: var(--orca-border); stroke-width: 1; stroke-dasharray: 1 3; }
 .edge path { fill: none; stroke: var(--orca-muted-foreground); stroke-width: 1.4; opacity: .75; }
 .edge.recent path { stroke: var(--running); opacity: 1; }
 .edge.waiting path { stroke: var(--blocked); stroke-dasharray: 4 3; opacity: 1; }
@@ -62,7 +62,14 @@ label.toggle { display: inline-flex; gap: 4px; align-items: center; color: var(-
 .node .body { stroke-width: 2; fill: var(--orca-muted); stroke: var(--orca-muted-foreground); }
 .node.worker .body { stroke-dasharray: 2 2; }
 .node.origin .body { stroke-width: 1.5; }
-.node.more .body { fill: var(--orca-muted); stroke: var(--orca-border); }
+/* The folded chats: one dot per chat in its bot's colour (a worker hollow); the whole marker opens them. */
+.node.more { cursor: pointer; outline: none; }
+.node.more .hit { fill: transparent; }
+.node.more:hover .hit, .node.more:focus-visible .hit { fill: var(--orca-accent); opacity: .45; }
+.node.more:focus-visible .hit { stroke: var(--orca-ring); stroke-width: 1.5; }
+.fold-dot { fill: var(--orca-muted-foreground); stroke: none; }
+.fold-dot[class*=" c"] { fill: var(--bot); }
+.fold-dot.worker { fill: none !important; stroke: var(--bot, var(--orca-muted-foreground)); stroke-width: 1.5; }
 .node[data-pr] { cursor: pointer; }
 .dot-stage.done { fill: var(--done); }
 .dot-stage.todo { fill: none; stroke: var(--orca-muted-foreground); stroke-width: 1.2; }

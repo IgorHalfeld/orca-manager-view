@@ -4,7 +4,7 @@ import { buildSnapshot } from '../domain/snapshot'
 import type { Snapshot, TaskRow } from '../protocol'
 import { DEMO_NOW, demoSnapshot } from '../test/demo'
 import { CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
-import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, fit, type Lane } from './model'
+import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, fit, SIZE, type Graph, type Lane } from './model'
 import { TYPE } from './tokens'
 import { detailsHtml, legendHtml, renderLanes } from './render'
 
@@ -73,14 +73,26 @@ test('edges are the task’s messages: unanswered ones carry their wait, arcs sk
   assert.ok(lane(later, `${PO}#242`).edges.some((e) => e.recent))
 })
 
-test('a task with no traffic is a short lane; narrow panels fold extra chats into +N', () => {
+test('a task with no traffic is a short lane; narrow panels fold extra chats into coloured dots', () => {
   const g = graph()
   assert.deepEqual(lane(g, `${PO}#244`).nodes.map((n) => n.kind), ['origin', 'chat', 'pr', 'review', 'merged'])
   const l = lane(g, `${PO}#241`)
   const more = l.nodes.find((n) => n.kind === 'more')!
   assert.ok(more, '420px has no room for every chat')
-  assert.equal(more.line1, `+${5 - l.nodes.filter((n) => ['origin', 'chat', 'worker'].includes(n.kind)).length}`)
-  // Its edges go to +N, and it carries the ring of a hidden node.
+  const hidden = 5 - l.nodes.filter((n) => ['origin', 'chat', 'worker'].includes(n.kind)).length
+  assert.equal(l.folded, hidden)
+  assert.match(`${more.line1} ${more.line2}`, new RegExp(`^\\+${hidden} (bots?|chats?|workers?)`))
+  // One dot per folded chat, in its bot's colour (never an anonymous gray node), and the waiting one ringed.
+  assert.equal(more.dots?.length, hidden)
+  assert.ok(more.dots!.every((d) => d.color >= 0))
+  assert.equal(more.dots!.filter((d) => d.ring === 'blocked').length, 1)
+  assert.ok(more.tip.includes('MR Code QA') && more.tip.includes('Click to show them all'))
+  const svg = renderLanes(g, NOW)
+  assert.ok(svg.includes(`data-expand="${PO}#241"`))
+  assert.equal(svg.split('class="fold-dot').length - 1, g.lanes.reduce((a, ln) => a + ln.folded, 0))
+  // The legend names the folded bots too.
+  for (const d of more.dots!) assert.ok(g.bots.some(([, i]) => i === d.color))
+  // Its edges go to the marker, and it carries the ring of a hidden node.
   assert.equal(more.ring, 'blocked')
   assert.ok(l.edges.some((e) => e.to === l.nodes.indexOf(more)))
   // Nothing passes the right edge.
@@ -151,7 +163,7 @@ test('a collapsed lane is just its header, and the lanes under it move up', () =
   assert.ok(!svg.slice(svg.indexOf(`data-lane="${folded.lanes[1].task.id}"`)).split('</section>')[0].includes('lane-summary'), 'open lanes have no summary')
 })
 
-test('a card’s meta line names where it waits, even when that chat is folded into +N', () => {
+test('a card’s meta line names where it waits, even when that chat is folded', () => {
   const html = renderLanes(graph(), NOW)
   const card = html.slice(html.indexOf(`data-lane="${PO}#241"`)).split('</section>')[0]
   assert.ok(card.includes('waits on MR Code QA'), card)
@@ -175,4 +187,68 @@ test('the README demo shows one of each thing the diagram draws', () => {
   assert.equal(unanswered.edges.filter((e) => e.waitingSince !== null).length, 1)
   assert.equal(g.lanes.filter((l) => l.edges.length === 0).length, 2)
   assert.deepEqual([g.needsYou, g.blocked, g.open], [1, 2, 7])
+})
+
+/** Nothing passes the panel's edges, rows sit one under another, and lanes do not overlap. */
+function assertWrapped(g: Graph, width: number): void {
+  for (let i = 1; i < g.lanes.length; i++) assert.ok(g.lanes[i].top >= g.lanes[i - 1].top + g.lanes[i - 1].height)
+  for (const l of g.lanes) {
+    assert.equal(l.folded, 0, `${l.task.id} folds nothing in wrap mode`)
+    assert.ok(!l.nodes.some((n) => n.kind === 'more'))
+    for (const n of l.nodes) {
+      assert.ok(n.x - n.hw >= SIZE.pad - 0.5 && n.x + n.hw <= width - SIZE.pad + 0.5, `${l.task.id} ${n.key} at ${n.x}`)
+      assert.ok(n.y > l.top && n.y < l.top + l.height)
+    }
+    // Reading order: left to right in a row, then down a row.
+    for (let i = 1; i < l.nodes.length; i++) {
+      const [a, b] = [l.nodes[i - 1], l.nodes[i]]
+      assert.ok(b.row === a.row ? b.x > a.x && b.y === a.y : b.row === a.row + 1 && b.y > a.y + SIZE.chatR * 2 + SIZE.labelsH, `${l.task.id} ${a.key}@${a.row},${a.x},${a.y} ${b.key}@${b.row},${b.x},${b.y}`)
+    }
+    assert.equal(l.rows, new Set(l.nodes.map((n) => n.row)).size)
+  }
+}
+
+test('wrap mode: no chat folds, a long lane continues on more rows, at any width', () => {
+  for (const width of [204, 300, 420, 640, 960]) {
+    const s = snap()
+    const all = new Set(s.tasks.map((t) => t.id))
+    const g = buildGraph(s, DEFAULT_GRAPH_FILTERS, NOW, width, estimate, new Set(), true)
+    assertWrapped(g, width)
+    const l = lane(g, `${PO}#241`)
+    // Every chat it reached is drawn: origin, task chat, worker, Biz QA, Code QA.
+    assert.equal(l.nodes.filter((n) => ['origin', 'chat', 'worker'].includes(n.kind)).length, 5)
+    if (width <= 420) assert.ok(l.rows > 1, `${width}px wraps`)
+    // A set of ids wraps only those lanes.
+    const one = buildGraph(s, DEFAULT_GRAPH_FILTERS, NOW, width, estimate, new Set(), new Set([`${PO}#241`]))
+    assert.equal(lane(one, `${PO}#241`).wrapped, true)
+    assert.ok(one.lanes.filter((x) => x.task.id !== `${PO}#241`).every((x) => !x.wrapped))
+    assert.ok(all.size > 1)
+  }
+  const demo = buildGraph(demoSnapshot(), DEFAULT_GRAPH_FILTERS, DEMO_NOW, 396, estimate, new Set(), true)
+  assertWrapped(demo, 396)
+})
+
+test('wrap mode: the connector and the edges that cross rows run from the end of a row to the start of the next', () => {
+  const g = buildGraph(snap(), DEFAULT_GRAPH_FILTERS, NOW, 300, estimate, new Set(), true)
+  const l = lane(g, `${PO}#241`)
+  assert.ok(l.rows > 1)
+  // The spine turns once per row break: down the right margin, across, down the left margin.
+  assert.equal((l.spine.match(/V/g) ?? []).length, (l.rows - 1) * 2)
+  const across = l.edges.filter((e) => l.nodes[e.from].row !== l.nodes[e.to].row)
+  assert.ok(across.length > 0)
+  for (const e of across) {
+    // Down the right margin (x 297), left across the gap (to x 9), down the left margin (x 3).
+    assert.ok(/ 297 /.test(e.path) && e.path.includes('H9') && e.path.includes(' 3 '), e.path)
+    // Its wait label sits in the gap under the row it leaves.
+    if (e.waitingSince !== null) assert.ok(e.labelAt.y > l.nodes[e.from].y + SIZE.chatR + SIZE.labelsH)
+  }
+  // A one-row lane in wrap mode is laid out exactly as in one-row mode.
+  const wide = buildGraph(snap(), DEFAULT_GRAPH_FILTERS, NOW, 900, estimate, new Set(), true)
+  const row = buildGraph(snap(), DEFAULT_GRAPH_FILTERS, NOW, 900, estimate)
+  for (const ln of row.lanes) {
+    const w = lane(wide, ln.task.id)
+    assert.equal(w.rows, 1)
+    assert.deepEqual(w.nodes.map((n) => [n.key, n.x, n.y]), ln.nodes.map((n) => [n.key, n.x, n.y]))
+    assert.deepEqual(w.edges.map((e) => e.path), ln.edges.map((e) => e.path))
+  }
 })

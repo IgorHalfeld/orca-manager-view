@@ -14,6 +14,9 @@ export interface GraphFilters {
   showClosed: boolean
 }
 
+/** One row per lane, folding what does not fit (default), or wrapping onto more rows. */
+export type LaneLayout = 'row' | 'wrap'
+
 export const DEFAULT_GRAPH_FILTERS: GraphFilters = { bot: '', onlyBlocked: false, showClosed: false }
 
 /** you: waits for the owner; blocked: on a bot, a gate, CI or a review; running; waiting (its own wait note, or planned); done. */
@@ -43,17 +46,24 @@ export const SIZE = {
   /** Two label lines under a node (12px type, 16px lines) and the gap above them. */
   labelsH: 4 + TYPE.label.line + TYPE.small.line
 }
+/** The folded-chats marker: dot radius, spacing in a line, and between lines. */
+export const FOLD = { r: 3.5, step: 11, line: 9 }
 export const RECENT_MS = 3 * 60_000
 
 const ACTIVE_WORKER = new Set(['working', 'running', 'ready', 'starting', 'pending'])
 
-/** A slot in a lane: a chat, a worker, "+N", or a PR / review / merged stage. */
+/** A slot in a lane: a chat, a worker, the folded chats, or a PR / review / merged stage. */
 export interface LaneNode {
   key: string
   kind: 'origin' | 'chat' | 'worker' | 'other' | 'more' | 'pr' | 'review' | 'merged'
   x: number
-  /** Circle radius; 0 for a pill. */
+  /** Its row (always 0 in one-row mode) and the y of that row's centre line. */
+  row: number
+  y: number
+  /** Circle radius; 0 for a pill. For the folded chats, half the height of their dots. */
   r: number
+  /** Half its width, where a straight edge stops. */
+  hw: number
   /** Pill width and text, for an open PR or a stage under way. */
   pill: { w: number; text: string } | null
   /** Bot colour index into the palette (-1: none). */
@@ -68,6 +78,8 @@ export interface LaneNode {
   tip: string
   /** Clicking a chat node opens it. */
   chat: { id: string; bot: string } | null
+  /** The folded chats only: one dot per hidden chat, offset from (x, y), in its bot's colour. */
+  dots: { dx: number; dy: number; color: number; worker: boolean; ring: ChipState | null }[] | null
 }
 
 export interface LaneEdge {
@@ -90,9 +102,17 @@ export interface Lane {
   state: ChipState
   /** Folded to its header: no nodes or edges drawn. */
   collapsed: boolean
+  /** Laid out in rows (wrap mode, or its folded chats were opened): nothing is folded. */
+  wrapped: boolean
+  rows: number
+  /** Chats folded into the marker (0 when wrapped). */
+  folded: number
   top: number
   height: number
+  /** The first row's centre line. */
   cy: number
+  /** The dotted spine through every row, as an SVG path. */
+  spine: string
   head: { key: string; title: string; titleX: number; age: string; lastAt: number }
   nodes: LaneNode[]
   edges: LaneEdge[]
@@ -218,7 +238,7 @@ interface Slot {
 }
 
 /** Lays out one task's lane at `top`. */
-export function layoutLane(t: TaskRow, top: number, width: number, now: number, colorOf: (bot: string | null) => number, measure: Measure): Lane {
+export function layoutLane(t: TaskRow, top: number, width: number, now: number, colorOf: (bot: string | null) => number, measure: Measure, wrap = false): Lane {
   const own = ownKey(t)
   const at = waitsOn(t)
   const state = chipState(t)
@@ -267,25 +287,66 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   const room = inner - stageW.reduce((a, b) => a + b, 0)
 
   // The Home chat where it started is a finished step: a small dot in a narrow slot. The task's
-  // own chat always shows; the chats after it fill the slots that fit, the rest fold into "+N"
-  // (their edges go to it).
+  // own chat always shows. In one row, the chats after it fill the slots that fit and the rest fold
+  // into a marker of coloured dots, one per folded chat (their edges go to it). In wrap mode
+  // nothing folds: the lane continues on the next row.
   const narrow = people[0]?.kind === 'origin' ? SIZE.stageSlot : 0
   const lead = people.slice(0, narrow ? 2 : 1)
   const rest = people.slice(lead.length)
-  const chatSlots = Math.max(2, Math.floor((room - narrow) / SIZE.minSlot))
   let shown = people
   let hidden: Slot[] = []
-  if (1 + rest.length > chatSlots) {
+  const chatSlots = Math.max(2, Math.floor((room - narrow) / SIZE.minSlot))
+  // Wrap mode keeps one row whenever one-row mode folds nothing and its slots stay near minSlot,
+  // so the two read the same there.
+  // One-row mode folds only two or more chats: a lone extra chat takes the marker's slot.
+  const needsRows = rest.length - (chatSlots - 2) >= 2 || (room - narrow) / (people.length - (narrow ? 1 : 0)) < SIZE.minSlot * 0.8
+  if (!wrap && rest.length - (chatSlots - 2) >= 2) {
     shown = [...lead, ...rest.slice(0, chatSlots - 2)]
     hidden = rest.slice(chatSlots - 2)
   }
-  const n = shown.length - (narrow ? 1 : 0) + (hidden.length ? 1 : 0)
-  // Below minSlot only when the panel is too narrow for even the task chat and "+N"; labels still fit (fit()).
-  const slot = Math.min(SIZE.maxSlot, (room - narrow) / n)
+
+  // The lane's items in reading order, packed into rows. Chat slots stretch to fill a row (up to
+  // maxSlot); the origin and the stages keep their width.
+  type Item = { flex: boolean; w: number; person?: Slot; more?: true; stage?: number }
+  const items: Item[] = [
+    ...shown.map((p) => ({ flex: p.kind !== 'origin', w: p.kind === 'origin' ? narrow : SIZE.minSlot, person: p })),
+    ...(hidden.length ? [{ flex: true, w: SIZE.minSlot, more: true as const }] : []),
+    ...stages.map((_, i) => ({ flex: false, w: stageW[i], stage: i }))
+  ]
+  const rows: Item[][] = [[]]
+  let used = 0
+  // PR, review and merged move to a new row together, so a stage is never left alone on a row.
+  const stagesW = stageW.reduce((a, b) => a + b, 0)
+  for (const it of items) {
+    const w = it.stage === 0 && stagesW <= inner ? stagesW : it.stage !== undefined && it.stage > 0 && stagesW <= inner ? 0 : it.w
+    if (wrap && needsRows && used + w > inner + 0.5 && rows[rows.length - 1].length) {
+      rows.push([])
+      used = 0
+    }
+    rows[rows.length - 1].push(it)
+    used += it.w
+  }
 
   const nodes: LaneNode[] = []
-  let x = SIZE.pad
-  for (const p of shown) {
+  const rowSlots: number[] = []
+  rows.forEach((row, r) => {
+    const fixed = row.filter((it) => !it.flex).reduce((a, it) => a + it.w, 0)
+    const flexN = row.filter((it) => it.flex).length
+    // Below minSlot only when the panel is too narrow for even the task chat and the marker; labels still fit (fit()).
+    let slot = flexN ? Math.min(SIZE.maxSlot, (inner - fixed) / flexN) : SIZE.minSlot
+    // A short last row keeps the slots of the rows above, so columns line up.
+    if (r > 0 && r === rows.length - 1 && rowSlots[r - 1]) slot = Math.min(slot, rowSlots[r - 1])
+    rowSlots.push(flexN ? slot : 0)
+    let x = SIZE.pad
+    for (const it of row) {
+      const w = it.flex ? slot : it.w
+      const node = it.person ? personNode(it.person, w) : it.more ? moreNode(w) : stageNode(it.stage!, w)
+      nodes.push({ ...node, x: x + w / 2, row: r })
+      x += w
+    }
+  })
+
+  function personNode(p: Slot, w: number): Omit<LaneNode, 'x' | 'row'> {
     const e = p.end
     const isOwn = p.key === own
     // A worker no item links is still this task's: its bot's.
@@ -294,13 +355,14 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     const label2 = p.kind === 'origin' ? 'Home' : isOwn ? (t.chat?.home ? 'Home' : 'task chat') : p.kind === 'worker' ? workerLabel : e?.label ?? ''
     const chatId = p.kind === 'origin' ? t.origin!.id : isOwn ? t.chat?.id ?? null : e?.chatId ?? null
     const name = bot ?? e?.label ?? 'unknown'
-    const w = p.kind === 'origin' ? narrow : slot
     const textW = w - 6
-    nodes.push({
+    const r = p.kind === 'origin' ? SIZE.originR : p.kind === 'worker' || p.kind === 'other' ? SIZE.workerR : SIZE.chatR
+    return {
       key: p.key,
       kind: p.kind,
-      x: x + w / 2,
-      r: p.kind === 'origin' ? SIZE.originR : p.kind === 'worker' || p.kind === 'other' ? SIZE.workerR : SIZE.chatR,
+      y: 0,
+      r,
+      hw: r,
       pill: null,
       color: colorOf(bot),
       stage: null,
@@ -308,34 +370,63 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
       line1: p.kind === 'origin' ? '' : measure(name, TYPE.label) <= textW ? name : fit(shortBot(name), textW, TYPE.label, measure),
       line2: fit(label2, textW, TYPE.small, measure),
       tip: p.kind === 'origin' ? `Started in ${name} · Home${chatId ? '\nClick to open this chat' : ''}` : `${name} · ${label2}${chatId && bot ? '\nClick to open this chat' : ''}`,
-      chat: chatId && bot ? { id: chatId, bot } : null
-    })
-    x += w
+      chat: chatId && bot ? { id: chatId, bot } : null,
+      dots: null
+    }
   }
-  if (hidden.length) {
-    nodes.push({
+
+  /** The folded chats: one dot per chat in its bot's colour (a worker hollow), in rows of up to 6. */
+  function moreNode(w: number): Omit<LaneNode, 'x' | 'row'> {
+    const perRow = Math.max(1, Math.min(6, Math.floor((w - 12) / FOLD.step)))
+    const drawn = hidden.slice(0, perRow * 3)
+    const lines = Math.ceil(drawn.length / perRow)
+    const dots = drawn.map((p, i) => {
+      const line = Math.floor(i / perRow)
+      const inLine = Math.min(perRow, drawn.length - line * perRow)
+      const bot = p.end?.bot ?? (p.kind === 'worker' ? t.bot : null)
+      return {
+        dx: rd((i - line * perRow - (inLine - 1) / 2) * FOLD.step),
+        dy: rd((line - (lines - 1) / 2) * FOLD.line),
+        color: colorOf(bot),
+        worker: p.kind === 'worker',
+        ring: p.key === at ? ringState(t, at) : null
+      }
+    })
+    const name = (p: Slot) => p.end?.bot ?? (p.kind === 'worker' ? t.bot : p.end?.label ?? 'unknown')
+    const bots = [...new Set(hidden.map(name))]
+    const workers = hidden.filter((p) => p.kind === 'worker').length
+    const noun =
+      workers === hidden.length ? (hidden.length === 1 ? 'worker' : 'workers') : !workers && bots.length === hidden.length ? (hidden.length === 1 ? 'bot' : 'bots') : hidden.length === 1 ? 'chat' : 'chats'
+    const ringed = hidden.some((p) => p.key === at)
+    return {
       key: 'more',
       kind: 'more',
-      x: x + slot / 2,
-      r: SIZE.chatR,
+      y: 0,
+      r: (lines - 1) * FOLD.line * 0.5 + FOLD.r + 1,
+      hw: (Math.min(perRow, drawn.length) - 1) * FOLD.step * 0.5 + FOLD.r + 1,
       pill: null,
       color: -1,
       stage: null,
-      ring: hidden.some((p) => p.key === at) ? ringState(t, at) : null,
-      line1: `+${hidden.length}`,
-      line2: fit([...new Set(hidden.map((p) => shortBot(p.end?.bot ?? p.end?.label ?? '')))].join(', '), slot - 6, TYPE.small, measure),
-      tip: hidden.map((p) => `${p.end?.bot ?? ''} · ${p.end?.label ?? ''}`).join('\n'),
-      chat: null
-    })
-    x += slot
+      ring: ringed ? ringState(t, at) : null,
+      // "+2 bots" over the bots' names; in a narrow slot, "+2" over "bots" (the names are in the tooltip).
+      ...(measure(`+${hidden.length} ${noun}`, TYPE.label) <= w - 6
+        ? { line1: `+${hidden.length} ${noun}`, line2: fit(bots.map(shortBot).join(', '), w - 6, TYPE.small, measure) }
+        : { line1: `+${hidden.length}`, line2: fit(noun, w - 6, TYPE.small, measure) }),
+      tip: `${hidden.length} more ${noun} folded here:\n${hidden.map((p) => `${name(p)} · ${p.kind === 'worker' ? 'worker' : p.end?.label ?? ''}`).join('\n')}\nClick to show them all (this lane wraps)`,
+      chat: null,
+      dots
+    }
   }
-  stages.forEach((s, i) => {
-    const w = stageW[i]
-    nodes.push({
+
+  function stageNode(i: number, w: number): Omit<LaneNode, 'x' | 'row'> {
+    const s = stages[i]
+    const r = s.pill ? 0 : SIZE.dotR
+    return {
       key: s.kind,
       kind: s.kind,
-      x: x + w / 2,
-      r: s.pill ? 0 : SIZE.dotR,
+      y: 0,
+      r,
+      hw: s.pill ? pillW(s.pill) / 2 : r,
       pill: s.pill ? { w: pillW(s.pill), text: s.pill } : null,
       color: -1,
       stage: s.stage,
@@ -343,10 +434,10 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
       line1: s.pill ? '' : s.label,
       line2: '',
       tip: s.tip,
-      chat: null
-    })
-    x += w
-  })
+      chat: null,
+      dots: null
+    }
+  }
 
   // Edges: one per pair of nodes, from the task's messages.
   const moreIndex = nodes.findIndex((nd) => nd.kind === 'more')
@@ -371,24 +462,89 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     pairs.set(`${a}-${b}`, p)
   }
   const list = [...pairs.values()].sort((p, q) => q.b - q.a - (p.b - p.a))
+
+  // Rows: each has room above it for its tallest arc (and a wait label); between rows, a gap where
+  // the connector runs from the end of one row back to the start of the next.
+  const rowCount = rows.length
+  const rowOf = (i: number) => nodes[i].row
+  const firstIn = (r: number) => nodes.findIndex((n) => n.row === r)
+  const lastIn = (r: number) => nodes.length - 1 - [...nodes].reverse().findIndex((n) => n.row === r)
   const arcH = (span: number) => 10 + 8 * Math.min(3, span - 1)
-  const tallest = list.filter((p) => p.b - p.a > 1).reduce((h, p) => Math.max(h, arcH(p.b - p.a)), 0)
-  const waitLabel = list.some((p) => p.waitingSince !== null)
-  const arcSpace = Math.max(6, Math.ceil(tallest * 0.75) + (waitLabel ? 18 : 4))
-  const cy = top + SIZE.headH + arcSpace + SIZE.chatR
-  const side = (nd: LaneNode, toward: 1 | -1) => nd.x + toward * ((nd.pill ? nd.pill.w / 2 : nd.r) + 3)
-  const topOf = (nd: LaneNode) => cy - (nd.pill ? BADGE.h / 2 : nd.r) - 1
+  const exitH = (a: number) => arcH(Math.min(4, lastIn(rowOf(a)) - a + 1))
+  const entryH = (b: number) => arcH(Math.min(4, b - firstIn(rowOf(b)) + 1))
+  const rise = new Array<number>(rowCount).fill(0)
+  const rowLabel = new Array<boolean>(rowCount).fill(false)
+  const gapLabels: (typeof list)[] = Array.from({ length: rowCount }, () => [])
+  for (const p of list) {
+    const ra = rowOf(p.a)
+    const rb = rowOf(p.b)
+    if (ra === rb) {
+      if (p.b - p.a > 1) rise[ra] = Math.max(rise[ra], arcH(p.b - p.a))
+      if (p.waitingSince !== null) rowLabel[ra] = true
+      continue
+    }
+    if (p.b - p.a > 1) {
+      rise[ra] = Math.max(rise[ra], exitH(p.a))
+      rise[rb] = Math.max(rise[rb], entryH(p.b))
+    }
+    if (p.waitingSince !== null) gapLabels[ra].push(p)
+  }
+  const cys: number[] = []
+  const gapYs: number[] = []
+  let rowTop = top + SIZE.headH
+  let bottom = rowTop
+  for (let r = 0; r < rowCount; r++) {
+    const arcSpace = Math.max(6, Math.ceil(rise[r] * 0.75) + (rowLabel[r] ? 18 : 4))
+    const cy = rowTop + arcSpace + SIZE.chatR
+    cys.push(cy)
+    bottom = cy + SIZE.chatR + SIZE.labelsH
+    if (r < rowCount - 1) {
+      const gapY = bottom + (gapLabels[r].length ? 18 : 8)
+      gapYs.push(gapY)
+      rowTop = gapY + 2
+    }
+  }
+  for (const n of nodes) n.y = cys[n.row]
+
+  const side = (nd: LaneNode, toward: 1 | -1) => nd.x + toward * (nd.hw + 3)
+  const topOf = (nd: LaneNode) => nd.y - (nd.pill ? BADGE.h / 2 : nd.r) - 1
+  // The connector's turn: right along row ra to the margin, down to the gap, left across it, down the
+  // left margin to row rb, and right to `toX`.
+  const xR = width - 3
+  const xL = 3
+  const k = 6
+  const turnDown = (y: number, gapY: number) => `H${rd(xR - k)} Q${rd(xR)} ${rd(y)} ${rd(xR)} ${rd(y + k)} V${rd(gapY - k)} Q${rd(xR)} ${rd(gapY)} ${rd(xR - k)} ${rd(gapY)} H${rd(xL + k)} Q${rd(xL)} ${rd(gapY)} ${rd(xL)} ${rd(gapY + k)}`
+  const turnIn = (y: number, toX: number) => `V${rd(y - k)} Q${rd(xL)} ${rd(y)} ${rd(xL + k)} ${rd(y)} H${rd(toX)}`
 
   const edges: LaneEdge[] = list.map((p) => {
     const A = nodes[p.a]
     const B = nodes[p.b]
+    const ra = A.row
+    const rb = B.row
     let path: string
     let labelAt: { x: number; y: number }
-    if (p.b - p.a === 1) {
+    if (ra !== rb) {
+      // Across rows, the edge follows the connector; its wait label sits in the gap under row ra.
+      const gapY = gapYs[ra]
+      const spread = gapLabels[ra]
+      const i = Math.max(0, spread.indexOf(p))
+      labelAt = { x: rd(xL + ((xR - xL) * (i + 1)) / (spread.length + 1)), y: rd(gapY - 4) }
+      if (p.b - p.a === 1) {
+        path = `M${rd(side(A, 1))} ${rd(A.y)} ${turnDown(A.y, gapY)} ${turnIn(B.y, side(B, -1))}`
+      } else {
+        const ya = topOf(A)
+        const yb = topOf(B)
+        const ha = exitH(p.a)
+        const hb = entryH(p.b)
+        path =
+          `M${rd(A.x)} ${rd(ya)} C${rd(A.x)} ${rd(ya - ha)} ${rd(xR)} ${rd(ya - ha)} ${rd(xR)} ${rd(ya)} V${rd(gapY - k)} Q${rd(xR)} ${rd(gapY)} ${rd(xR - k)} ${rd(gapY)} H${rd(xL + k)} Q${rd(xL)} ${rd(gapY)} ${rd(xL)} ${rd(gapY + k)} ` +
+          `V${rd(yb)} C${rd(xL)} ${rd(yb - hb)} ${rd(B.x)} ${rd(yb - hb)} ${rd(B.x)} ${rd(yb)}`
+      }
+    } else if (p.b - p.a === 1) {
       const x1 = side(A, 1)
       const x2 = side(B, -1)
-      path = `M${rd(x1)} ${rd(cy)} L${rd(x2)} ${rd(cy)}`
-      labelAt = { x: rd((x1 + x2) / 2), y: rd(cy - 5) }
+      path = `M${rd(x1)} ${rd(A.y)} L${rd(x2)} ${rd(A.y)}`
+      labelAt = { x: rd((x1 + x2) / 2), y: rd(A.y - 5) }
     } else {
       const h = arcH(p.b - p.a)
       const ya = topOf(A)
@@ -399,6 +555,14 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     return { from: p.a, to: p.b, count: p.count, lastAt: p.lastAt, forward: p.forward, recent: now - p.lastAt <= RECENT_MS, waitingSince: p.waitingSince, path, labelAt }
   })
 
+  // The dotted spine through every row, turning at the ends like the edges do.
+  let spine = ''
+  for (let r = 0; r < rowCount; r++) {
+    const first = nodes[firstIn(r)]
+    const last = nodes[lastIn(r)]
+    spine += r === 0 ? `M${rd(first.x)} ${rd(cys[0])} H${rd(last.x)}` : ` ${turnDown(cys[r - 1], gapYs[r - 1])} ${turnIn(cys[r], first.x)} H${rd(last.x)}`
+  }
+
   const key = t.linearKey ?? `#${t.number}`
   const lastAt = lastActivity(t)
   const age = ago(now - lastAt)
@@ -408,17 +572,29 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     task: t,
     state,
     collapsed: false,
+    wrapped: wrap,
+    rows: rowCount,
+    folded: hidden.length,
     top,
-    height: SIZE.headH + arcSpace + SIZE.chatR * 2 + SIZE.labelsH,
-    cy,
+    height: bottom - top,
+    cy: cys[0],
+    spine,
     head: { key, title: fit(t.title, titleRoom, TYPE.body, measure), titleX: rd(titleX), age, lastAt },
     nodes: nodes.map((nd) => ({ ...nd, x: rd(nd.x) })),
     edges
   }
 }
 
-/** `collapsed`: task ids folded to their header. */
-export function buildGraph(s: Snapshot, f: GraphFilters, now: number, width: number, measure: Measure = estimate, collapsed: ReadonlySet<string> = new Set()): Graph {
+/** `collapsed`: task ids folded to their header. `wrap`: every lane wraps (true) or only these task ids. */
+export function buildGraph(
+  s: Snapshot,
+  f: GraphFilters,
+  now: number,
+  width: number,
+  measure: Measure = estimate,
+  collapsed: ReadonlySet<string> = new Set(),
+  wrap: boolean | ReadonlySet<string> = false
+): Graph {
   const tasks = filterTasks(s, f).sort((a, b) => lastActivity(b) - lastActivity(a))
   // Colours follow the bot list, so a bot keeps its colour between redraws.
   const names = s.bots.map((b) => b.name)
@@ -426,14 +602,14 @@ export function buildGraph(s: Snapshot, f: GraphFilters, now: number, width: num
   const lanes: Lane[] = []
   let y = SIZE.pad
   for (const t of tasks) {
-    const lane = layoutLane(t, y, width, now, colorOf, measure)
+    const lane = layoutLane(t, y, width, now, colorOf, measure, wrap === true || (wrap !== false && wrap.has(t.id)))
     if (collapsed.has(t.id)) Object.assign(lane, { collapsed: true, height: SIZE.headH })
     lanes.push(lane)
     y += lane.height + SIZE.laneGap
   }
   const involved = new Set(s.tasks.filter((t) => t.open).flatMap((t) => [...botsOf(t)]))
   const idle = names.filter((b) => !involved.has(b) && (!f.bot || f.bot === b))
-  const drawn = new Set(lanes.filter((l) => !l.collapsed).flatMap((l) => l.nodes.map((n) => n.color)))
+  const drawn = new Set(lanes.filter((l) => !l.collapsed).flatMap((l) => l.nodes.flatMap((n) => [n.color, ...(n.dots ?? []).map((d) => d.color)])))
   const open = s.tasks.filter((t) => t.open && (!f.bot || botsOf(t).has(f.bot)))
   return {
     width,

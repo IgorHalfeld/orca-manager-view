@@ -21,7 +21,9 @@ A live diagram of everything your Orca bots are doing. A product-owner bot hands
   - review;
   - merged.
 
-  Each chat is a circle in its bot's colour; a worker is a smaller dashed circle. Finished or unreached steps collapse to small dots, so a lane stays one row. When a narrow panel has no room for every chat, the extra ones fold into a "+N" node.
+  Each chat is a circle in its bot's colour; a worker is a smaller dashed circle. Finished or unreached steps collapse to small dots, so a lane stays one row.
+- **Folded chats.** When a narrow panel has no room for every chat (and one row is on), the extra chats fold into one marker: a dot per folded chat in its bot's colour (a worker is a hollow dot), labelled "+2 bots" (or "+3 chats" when one bot has two chats, "+2 workers") over the bots' names. If the task waits on a folded chat, that dot has the ring. Hover it for every folded bot and chat; click it (or press Enter on it) to show them all: that lane wraps onto more rows until you change the wrap toggle. One extra chat is never folded: it takes the marker's place.
+- **Wrap** (the toggle next to "only blocked" and "closed"): no chat is ever folded. A lane that runs out of width continues on a second row, a third, and so on, at any panel width. Read each row left to right, then the next row. The dotted line turns at the end of a row: down the right edge, back across under the row, down the left edge into the start of the next. A message between the last node of a row and the first of the next follows that turn; an arc between two rows rises from its node, follows the same turn and comes down into the other node, and an unanswered wait label sits in the gap under the row it leaves. A lane that fits one row is drawn exactly as in one-row mode. The choice is kept in the plugin's storage; one row is the default.
 - **Edges** are the task's real messages (orchestration mail matched to it; a Run's coordinator counts as the task's own chat):
   - neighbours are joined by a straight line, and a pair further apart by an arc above the row;
   - the arrow points the way the newest message went;
@@ -51,7 +53,7 @@ A live diagram of everything your Orca bots are doing. A product-owner bot hands
 
   These were read from Orca's renderer (the Tailwind `--text-*` theme in `client-*.css`, and the classes in `PluginDeclarativeView-*.js`), not guessed.
 - **Details** tab: one compact row per task, with its step tracker and Chat, PR and Linear buttons.
-- At the top: how many tasks need you, how many are blocked, the bot filter, "only blocked" and "closed".
+- At the top: how many tasks need you, how many are blocked, the bot filter, "only blocked", "closed" and "wrap".
 
 What a task asks you is never shown. "Needs you" is only a marker, and the chat holds the question.
 
@@ -136,9 +138,16 @@ orca plugin dev watch . --check   # loads the folder, reloads on save
 
 # Redraw docs/screenshot.png from the made-up demo (dark, 960px). `orca plugin shot` does not draw
 # html panels, so this loads the panel in headless Chromium with a stub of Orca's frame shell, and
-# fails if a label is clipped or overlaps another.
-npm --prefix scripts/screenshot install && npx --prefix scripts/screenshot playwright install chromium   # once
-npm --prefix scripts/screenshot run shot
+# fails if a label is clipped or overlaps another, a node sits on a label, a node or edge leaves its
+# diagram, or a folded-chats marker has no dots or count.
+scripts/screenshot/setup.sh          # once: esbuild, playwright and Chromium in ~/.cache/manager-view-shot
+node scripts/screenshot/shoot.cjs
+# Other widths, wrap mode, the fixtures or a live snapshot:
+node scripts/screenshot/shoot.cjs --width 420 --height 900 --wrap --scenario fixtures --out /tmp/mv.png
+orca plugin dev request . mv.snapshot --json > /tmp/live.json
+node scripts/screenshot/shoot.cjs --scenario /tmp/live.json --width 420 --out /tmp/mv-live.png
 ```
+
+The screenshot tooling's packages stay outside this folder (`MV_SHOT_DEPS` moves them): `orca plugin install <folder>` refuses a folder with symlinks, and `node_modules/.bin` is full of them.
 
 The worker is in `src/worker.ts` and `src/worker/`. Pure rules are in `src/domain/`. The panel is an html frame (`src/graph/main.ts`) drawing inline SVG from the layout in `src/graph/model.ts` and `render.ts`. Fixtures of the CLI output, with made-up content, are in `src/test/fixtures.ts`; the screenshot's made-up world is `src/test/demo.ts`.

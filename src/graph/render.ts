@@ -2,7 +2,7 @@
 // The question a task asks its owner is never drawn: "needs you" is a marker that opens the chat.
 import type { Step, TaskRow } from '../protocol'
 import { BADGE, CONTROL, TYPE } from './tokens'
-import { ago, SIZE, waitsOn, type ChipState, type Graph, type Lane, type LaneNode } from './model'
+import { ago, FOLD, SIZE, waitsOn, type ChipState, type Graph, type Lane, type LaneNode } from './model'
 
 export const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
@@ -18,13 +18,36 @@ export const STATE_TEXT: Record<ChipState, string> = {
 const MARK = (cls: string) =>
   `<marker id="arrow-${cls}" class="arrow ${cls}" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L6 3L0 6z"/></marker>`
 
-function nodeSvg(n: LaneNode, cy: number, taskId: string): string {
+/** The folded chats: a dot per chat in its bot's colour, the waiting one ringed; a click shows them all. */
+function foldedSvg(n: LaneNode, taskId: string, lines: string): string {
+  const cy = n.y
+  const dots = (n.dots ?? [])
+    .map((d) => {
+      const x = rd(n.x + d.dx)
+      const y = rd(cy + d.dy)
+      const color = d.color >= 0 ? ` c${d.color % PALETTE}` : ''
+      const ring = d.ring ? `<circle class="ring ${d.ring}" cx="${x}" cy="${y}" r="${FOLD.r + 2.5}"/>` : ''
+      return `${ring}<circle class="fold-dot${d.worker ? ' worker' : ''}${color}" cx="${x}" cy="${y}" r="${FOLD.r}"/>`
+    })
+    .join('')
+  // A hit area over the dots and their labels, so the whole marker is one target.
+  const w = Math.max(n.hw * 2 + 8, 40)
+  const hit = `<rect class="hit" x="${rd(n.x - w / 2)}" y="${rd(cy - SIZE.chatR - 2)}" width="${rd(w)}" height="${SIZE.chatR * 2 + SIZE.labelsH + 2}"/>`
+  return (
+    `<g class="node more" data-expand="${esc(taskId)}" tabindex="0" role="button" aria-label="${esc(n.tip)}"><title>${esc(n.tip)}</title>` +
+    `${hit}${dots}${lines}</g>`
+  )
+}
+
+function nodeSvg(n: LaneNode, taskId: string): string {
+  const cy = n.y
   const tip = `<title>${esc(n.tip)}</title>`
   const ring = n.ring ? (n.pill ? '' : `<circle class="ring ${n.ring}" cx="${n.x}" cy="${cy}" r="${n.r + 4}"/>`) : ''
   const lines =
     // Baselines: 4px below the node, then one 16px line each (TYPE.label, TYPE.small).
     (n.line1 ? `<text class="l1${n.stage ? ' stage' : ''}" x="${n.x}" y="${cy + SIZE.chatR + 4 + TYPE.label.line - 4}">${esc(n.line1)}</text>` : '') +
     (n.line2 ? `<text class="l2" x="${n.x}" y="${cy + SIZE.chatR + 4 + TYPE.label.line + TYPE.small.line - 4}">${esc(n.line2)}</text>` : '')
+  if (n.kind === 'more') return foldedSvg(n, taskId, lines)
   let shape: string
   if (n.pill) {
     const h = BADGE.h
@@ -51,7 +74,7 @@ const caret = (open: boolean) =>
 function metaLine(l: Lane): string {
   const t = l.task
   const at = l.nodes.find((n) => n.ring)
-  // Named from the task's messages, so it reads the same when the node is folded into "+N".
+  // Named from the task's messages, so it reads the same when the chat is folded.
   const end = at ? t.flow.flatMap((m) => [m.from, m.to]).find((e) => e.key === waitsOn(t)) : undefined
   const where = !at ? '' : at.kind === 'pr' ? 'CI' : at.kind === 'review' ? 'review' : end ? (end.kind === 'worker' ? 'a worker' : end.bot ?? end.label) : at.line1 || at.line2
   const parts = [t.bot, STATE_TEXT[l.state]]
@@ -65,7 +88,7 @@ function metaLine(l: Lane): string {
 function summaryLine(l: Lane): string {
   return l.nodes
     .filter((n) => n.kind !== 'origin' && (!n.stage || n.pill || n.stage === 'done'))
-    .map((n) => n.pill?.text ?? (n.stage ? n.line1 : n.kind === 'more' ? `+${n.line1.slice(1)} more` : n.kind === 'worker' ? 'worker' : n.line1 || n.line2))
+    .map((n) => n.pill?.text ?? (n.stage ? n.line1 : n.kind === 'more' ? n.line1 : n.kind === 'worker' ? 'worker' : n.line1 || n.line2))
     .filter(Boolean)
     .join(' → ')
 }
@@ -82,15 +105,15 @@ function laneSvg(l: Lane, width: number, now: number): string {
       return `<g class="edge ${kind}"><title>${esc(tip)}</title><path d="${e.path}" ${marker}/>${pulse}${wait}</g>`
     })
     .join('')
-  const first = l.nodes[0]
-  const last = l.nodes[l.nodes.length - 1]
-  const spine = `<line class="spine" x1="${first.x}" y1="${l.cy}" x2="${last.x}" y2="${l.cy}"/>`
-  const nodes = l.nodes.map((n) => nodeSvg(n, l.cy, t.id)).join('')
+  const spine = `<path class="spine" d="${l.spine}"/>`
+  const nodes = l.nodes.map((n) => nodeSvg(n, t.id)).join('')
   // The header is HTML above it: the SVG shows the lane's own rows only, at 1:1 scale.
   const y0 = l.top + SIZE.headH
   const h = l.height - SIZE.headH
   return `<svg class="graph" width="${width}" height="${h}" viewBox="0 ${y0} ${width} ${h}" role="img" aria-label="${esc(`Flow of ${l.head.key}`)}">${spine}${edges}${nodes}</svg>`
 }
+
+const rd = (n: number) => Math.round(n * 10) / 10
 
 /** Bot colours in the palette (CSS classes c0..c7). */
 export const PALETTE = 8

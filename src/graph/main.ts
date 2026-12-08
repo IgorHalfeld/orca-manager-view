@@ -2,17 +2,22 @@
 // polls: it holds one `mv.watch` open (the worker polls only then) and applies `mv.changed` deltas.
 import { applyDelta } from '../domain/snapshot'
 import { STORAGE_KEYS, type Snapshot, type TaskRow } from '../protocol'
-import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, filterTasks, type GraphFilters, type Measure } from './model'
+import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, filterTasks, type GraphFilters, type LaneLayout, type Measure } from './model'
 import { cardHtml, detailsHtml, esc, legendHtml, renderLanes } from './render'
 import { STYLE } from './style'
 
 const FILTERS_KEY = 'graphFilters'
 const COLLAPSED_KEY = 'collapsedLanes'
+const LAYOUT_KEY = 'laneLayout'
 
 let snapshot: Snapshot | null = null
 let filters: GraphFilters = { ...DEFAULT_GRAPH_FILTERS }
 /** Task ids whose lane is folded to its header. */
 let collapsed = new Set<string>()
+/** One row per lane with extra chats folded (default), or wrapped onto more rows. Saved by hand in storage. */
+let layout: LaneLayout = 'row'
+/** Lanes whose folded chats were clicked open: they wrap even in one-row mode (until the toggle changes). */
+const opened = new Set<string>()
 let tab: 'diagram' | 'details' = 'diagram'
 let note: { tone: 'neutral' | 'danger'; text: string } | null = null
 let failure: string | null = null
@@ -59,7 +64,7 @@ function render(): void {
   // Lay out to the panel's real width: sizes stay in px, nothing is stretched.
   // The panel's padding (24) and a card's padding and border (26).
   const width = Math.max(220, (app.clientWidth || document.documentElement.clientWidth) - 24 - 26)
-  const graph = s ? buildGraph(s, filters, now, width, measure, collapsed) : null
+  const graph = s ? buildGraph(s, filters, now, width, measure, collapsed, layout === 'wrap' || opened) : null
   const bots = s?.bots ?? []
   const botOptions = [`<option value="">All bots</option>`, ...bots.map((b) => `<option value="${esc(b.name)}"${b.name === filters.bot ? ' selected' : ''}>${esc(b.name)}</option>`)]
   const errors = s?.errors ?? []
@@ -86,6 +91,7 @@ function render(): void {
     `<div class="controls"><select data-action="bot" aria-label="Bot">${botOptions.join('')}</select>` +
     `<label class="toggle"><input type="checkbox" data-action="blocked"${filters.onlyBlocked ? ' checked' : ''}>only blocked</label>` +
     `<label class="toggle"><input type="checkbox" data-action="closed"${filters.showClosed ? ' checked' : ''}>closed</label>` +
+    `<label class="toggle" title="Continue long lanes on more rows instead of folding chats"><input type="checkbox" data-action="wrap"${layout === 'wrap' ? ' checked' : ''}>wrap</label>` +
     (tab === 'diagram' && graph?.lanes.length
       ? `<button data-action="fold">${graph.lanes.every((l) => l.collapsed) ? 'Expand all' : 'Collapse all'}</button>`
       : '') +
@@ -145,6 +151,20 @@ function toggleLane(id: string): void {
   saveCollapsed(next)
 }
 
+function saveLayout(next: LaneLayout): void {
+  layout = next
+  opened.clear()
+  // Written by hand: the storage call is the one that persists across reloads in this Orca.
+  void orca.storage.set(LAYOUT_KEY, next as never).catch(() => {})
+  render()
+}
+
+/** The folded chats of one lane, clicked: that lane wraps so every chat shows. */
+function openFolded(id: string): void {
+  opened.add(id)
+  render()
+}
+
 function saveFilters(next: GraphFilters): void {
   const scopeChanged = next.showClosed !== filters.showClosed
   filters = next
@@ -184,6 +204,8 @@ app.addEventListener('click', (ev) => {
     if (t) void openChat(t)
     return
   }
+  const expand = el.closest('svg [data-expand]')
+  if (expand) return openFolded(expand.getAttribute('data-expand')!)
   const toggle = el.closest('[data-toggle]')
   if (toggle) return toggleLane(toggle.getAttribute('data-toggle')!)
   const chatNode = el.closest('svg [data-chat]')
@@ -221,10 +243,16 @@ app.addEventListener('change', (ev) => {
   if (action === 'bot') saveFilters({ ...filters, bot: el.value })
   if (action === 'blocked') saveFilters({ ...filters, onlyBlocked: el.checked })
   if (action === 'closed') saveFilters({ ...filters, showClosed: el.checked })
+  if (action === 'wrap') saveLayout(el.checked ? 'wrap' : 'row')
 })
 
 app.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Enter' && ev.key !== ' ') return
+  const expand = (ev.target as Element).closest('svg [data-expand]')
+  if (expand) {
+    ev.preventDefault()
+    return openFolded(expand.getAttribute('data-expand')!)
+  }
   const chatNode = (ev.target as Element).closest('svg [data-chat]')
   if (chatNode) {
     ev.preventDefault()
@@ -281,11 +309,13 @@ async function start(): Promise<void> {
     render()
   })
   orca.on('theme', () => render())
-  const [cached, saved, folded] = await Promise.all([
+  const [cached, saved, folded, savedLayout] = await Promise.all([
     orca.storage.get(STORAGE_KEYS.snapshot).catch(() => null),
     orca.storage.get(FILTERS_KEY).catch(() => null),
-    orca.storage.get(COLLAPSED_KEY).catch(() => null)
+    orca.storage.get(COLLAPSED_KEY).catch(() => null),
+    orca.storage.get(LAYOUT_KEY).catch(() => null)
   ])
+  if (savedLayout === 'wrap') layout = 'wrap'
   if (Array.isArray(folded)) collapsed = new Set(folded.filter((id): id is string => typeof id === 'string'))
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) filters = { ...DEFAULT_GRAPH_FILTERS, ...(saved as Partial<GraphFilters>) }
   if (isSnapshot(cached)) take(cached)
