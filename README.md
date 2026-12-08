@@ -2,6 +2,10 @@
 
 A live diagram of everything your Orca bots are doing. A product-owner bot hands tasks to its chats; those chats ask other bots to check business rules, code and schema, then open PRs. With many tasks at once there are too many chats to follow. This panel shows them all in one place.
 
+![The Manager View diagram with made-up data: seven task lanes. APP-311 fans out from the task chat to a worker and the Rules, Code, Schema and Review bots, with PR #482 passing checks and a review asking for changes. APP-322 has a running worker ringed blue, APP-326 waits on CI for PR #489, APP-318 needs the owner with a red ring, APP-329 has a dashed question to Schema Check unanswered for 34 minutes, and APP-333 and APP-301 are short lanes.](docs/screenshot.png)
+
+<sub>Screenshot of the `demo` scenario in `src/test/demo.ts`: the bots, chats, tickets, PRs and messages are made up.</sub>
+
 - **Diagram** (default): the flow of each task between chats. Each open task gets one lane, newest activity first. The header shows its Linear key (or #number), a short title and how long ago it last moved. Read left to right, a lane shows:
   - the bot's Home chat where the task started (a small dot);
   - the task's own chat;
@@ -122,6 +126,12 @@ orca plugin test . --json         # domain, worker and diagram tests on fixtures
 orca plugin check . --json
 orca plugin validate . --json
 orca plugin dev watch . --check   # loads the folder, reloads on save
+
+# Redraw docs/screenshot.png from the made-up demo (dark, 960px). `orca plugin shot` does not draw
+# html panels, so this loads the panel in headless Chromium with a stub of Orca's frame shell, and
+# fails if a label is clipped or overlaps another.
+npm --prefix scripts/screenshot install && npx --prefix scripts/screenshot playwright install chromium   # once
+npm --prefix scripts/screenshot run shot
 ```
 
-The worker is in `src/worker.ts` and `src/worker/`. Pure rules are in `src/domain/`. The panel is an html frame (`src/graph/main.ts`) drawing inline SVG from the layout in `src/graph/model.ts` and `render.ts`. Fixtures of the CLI output, with made-up content, are in `src/test/fixtures.ts`.
+The worker is in `src/worker.ts` and `src/worker/`. Pure rules are in `src/domain/`. The panel is an html frame (`src/graph/main.ts`) drawing inline SVG from the layout in `src/graph/model.ts` and `render.ts`. Fixtures of the CLI output, with made-up content, are in `src/test/fixtures.ts`; the screenshot's made-up world is `src/test/demo.ts`.

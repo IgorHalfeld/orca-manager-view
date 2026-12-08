@@ -1,0 +1,12 @@
+{
+  "name": "manager-view-screenshot",
+  "private": true,
+  "description": "Draws docs/screenshot.png from the made-up demo scenario (src/test/demo.ts).",
+  "scripts": {
+    "shot": "node shoot.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.65.2"
+  }
+}
