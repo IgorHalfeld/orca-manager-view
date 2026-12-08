@@ -6,6 +6,7 @@
 // task waits now has a ring in its state colour. Pure (no DOM): text width comes from `measure`
 // (canvas in the panel, an estimate in tests).
 import type { FlowEnd, Snapshot, TaskRow } from '../protocol'
+import { BADGE, TYPE, type Font } from './tokens'
 
 export interface GraphFilters {
   bot: string
@@ -18,31 +19,29 @@ export const DEFAULT_GRAPH_FILTERS: GraphFilters = { bot: '', onlyBlocked: false
 /** you: waits for the owner; blocked: on a bot, a gate, CI or a review; running; waiting (its own wait note, or planned); done. */
 export type ChipState = 'you' | 'blocked' | 'running' | 'waiting' | 'done'
 
-/** Text width in px for a font size. */
-export type Measure = (text: string, px: number, bold: boolean) => number
+/** Text width in px for one of the type tokens. */
+export type Measure = (text: string, font: Font) => number
 
 /** Close enough for the panel's sans font when no canvas is around (tests). */
-export const estimate: Measure = (text, px, bold) => text.length * px * (bold ? 0.62 : 0.56)
+export const estimate: Measure = (text, font) => text.length * font.px * (font.weight >= 600 ? 0.62 : font.weight >= 500 ? 0.6 : 0.56)
 
 export const SIZE = {
   pad: 8,
   /** Header: chevron at pad, state dot at dotX, key at keyX. */
   dotX: 22,
   keyX: 32,
-  head: 12,
   headH: 20,
-  label: 10,
   chatR: 9,
   originR: 5,
   workerR: 7,
   dotR: 4,
-  stageSlot: 40,
-  minSlot: 66,
-  maxSlot: 150,
-  pillH: 18,
-  pillFont: 10,
+  stageSlot: 50,
+  /** Room for a 12px medium bot name ("Product Owner") under a node. */
+  minSlot: 104,
+  maxSlot: 170,
   laneGap: 14,
-  labelsH: 26
+  /** Two label lines under a node (12px type, 16px lines) and the gap above them. */
+  labelsH: 4 + TYPE.label.line + TYPE.small.line
 }
 export const RECENT_MS = 3 * 60_000
 
@@ -151,12 +150,12 @@ export function shortWords(text: string, max: number): string {
 }
 
 /** Shortens `text` (whole words first, then characters) until it fits `width`. */
-export function fit(text: string, width: number, px: number, bold: boolean, measure: Measure): string {
-  if (measure(text, px, bold) <= width) return text
+export function fit(text: string, width: number, font: Font, measure: Measure): string {
+  if (measure(text, font) <= width) return text
   for (let max = text.length - 1; max > 1; max--) {
     const s = shortWords(text, max)
     const candidate = s.endsWith('…') ? s : `${s}…`
-    if (measure(candidate, px, bold) <= width) return candidate
+    if (measure(candidate, font) <= width) return candidate
   }
   return ''
 }
@@ -251,7 +250,7 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   const pill = prPill(t)
   const prActive = pill !== null && !merged
   const reviewActive = step('review') === 'active' || step('review') === 'blocked'
-  const pillW = (text: string) => Math.ceil(measure(text, SIZE.pillFont, true)) + 14
+  const pillW = (text: string) => Math.ceil(measure(text, TYPE.badge)) + BADGE.padX * 2
   const stages: { kind: 'pr' | 'review' | 'merged'; pill: string | null; stage: 'done' | 'todo' | 'active'; tip: string; label: string }[] = [
     { kind: 'pr', pill: prActive ? pill : null, stage: prActive ? 'active' : step('pr') === 'done' || merged ? 'done' : 'todo', tip: prTip(t), label: 'PR' },
     {
@@ -267,18 +266,22 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   const inner = width - SIZE.pad * 2
   const room = inner - stageW.reduce((a, b) => a + b, 0)
 
-  // As many chat slots as fit; the rest fold into "+N", and their edges go to it.
-  const fits = Math.max(2, Math.floor((room - (people[0]?.kind === 'origin' ? SIZE.stageSlot - SIZE.minSlot : 0)) / SIZE.minSlot))
+  // The Home chat where it started is a finished step: a small dot in a narrow slot. The task's
+  // own chat always shows; the chats after it fill the slots that fit, the rest fold into "+N"
+  // (their edges go to it).
+  const narrow = people[0]?.kind === 'origin' ? SIZE.stageSlot : 0
+  const lead = people.slice(0, narrow ? 2 : 1)
+  const rest = people.slice(lead.length)
+  const chatSlots = Math.max(2, Math.floor((room - narrow) / SIZE.minSlot))
   let shown = people
   let hidden: Slot[] = []
-  if (people.length > fits) {
-    shown = people.slice(0, fits - 1)
-    hidden = people.slice(fits - 1)
+  if (1 + rest.length > chatSlots) {
+    shown = [...lead, ...rest.slice(0, chatSlots - 2)]
+    hidden = rest.slice(chatSlots - 2)
   }
-  // The Home chat where it started is a finished step: a small dot in a narrow slot.
-  const narrow = shown[0]?.kind === 'origin' ? SIZE.stageSlot : 0
   const n = shown.length - (narrow ? 1 : 0) + (hidden.length ? 1 : 0)
-  const slot = Math.min(SIZE.maxSlot, Math.max(SIZE.minSlot, (room - narrow) / n))
+  // Below minSlot only when the panel is too narrow for even the task chat and "+N"; labels still fit (fit()).
+  const slot = Math.min(SIZE.maxSlot, (room - narrow) / n)
 
   const nodes: LaneNode[] = []
   let x = SIZE.pad
@@ -302,8 +305,8 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
       color: colorOf(bot),
       stage: null,
       ring: p.key === at ? ringState(t, at) : null,
-      line1: p.kind === 'origin' ? '' : measure(name, SIZE.label, true) <= textW ? name : fit(shortBot(name), textW, SIZE.label, true, measure),
-      line2: fit(label2, textW, SIZE.label, false, measure),
+      line1: p.kind === 'origin' ? '' : measure(name, TYPE.label) <= textW ? name : fit(shortBot(name), textW, TYPE.label, measure),
+      line2: fit(label2, textW, TYPE.small, measure),
       tip: p.kind === 'origin' ? `Started in ${name} · Home${chatId ? '\nClick to open this chat' : ''}` : `${name} · ${label2}${chatId && bot ? '\nClick to open this chat' : ''}`,
       chat: chatId && bot ? { id: chatId, bot } : null
     })
@@ -320,7 +323,7 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
       stage: null,
       ring: hidden.some((p) => p.key === at) ? ringState(t, at) : null,
       line1: `+${hidden.length}`,
-      line2: fit([...new Set(hidden.map((p) => shortBot(p.end?.bot ?? p.end?.label ?? '')))].join(', '), slot - 6, SIZE.label, false, measure),
+      line2: fit([...new Set(hidden.map((p) => shortBot(p.end?.bot ?? p.end?.label ?? '')))].join(', '), slot - 6, TYPE.small, measure),
       tip: hidden.map((p) => `${p.end?.bot ?? ''} · ${p.end?.label ?? ''}`).join('\n'),
       chat: null
     })
@@ -374,7 +377,7 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   const arcSpace = Math.max(6, Math.ceil(tallest * 0.75) + (waitLabel ? 18 : 4))
   const cy = top + SIZE.headH + arcSpace + SIZE.chatR
   const side = (nd: LaneNode, toward: 1 | -1) => nd.x + toward * ((nd.pill ? nd.pill.w / 2 : nd.r) + 3)
-  const topOf = (nd: LaneNode) => cy - (nd.pill ? SIZE.pillH / 2 : nd.r) - 1
+  const topOf = (nd: LaneNode) => cy - (nd.pill ? BADGE.h / 2 : nd.r) - 1
 
   const edges: LaneEdge[] = list.map((p) => {
     const A = nodes[p.a]
@@ -399,8 +402,8 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   const key = t.linearKey ?? `#${t.number}`
   const lastAt = lastActivity(t)
   const age = ago(now - lastAt)
-  const titleX = SIZE.keyX + measure(key, SIZE.head, true) + 6
-  const titleRoom = width - SIZE.pad - measure(age, SIZE.label, false) - 10 - titleX
+  const titleX = SIZE.keyX + measure(key, TYPE.heading) + 6
+  const titleRoom = width - SIZE.pad - measure(age, TYPE.small) - 10 - titleX
   return {
     task: t,
     state,
@@ -408,7 +411,7 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     top,
     height: SIZE.headH + arcSpace + SIZE.chatR * 2 + SIZE.labelsH,
     cy,
-    head: { key, title: fit(t.title, titleRoom, SIZE.head, false, measure), titleX: rd(titleX), age, lastAt },
+    head: { key, title: fit(t.title, titleRoom, TYPE.body, measure), titleX: rd(titleX), age, lastAt },
     nodes: nodes.map((nd) => ({ ...nd, x: rd(nd.x) })),
     edges
   }

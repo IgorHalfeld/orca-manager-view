@@ -1,6 +1,7 @@
 // The diagram and the Details list as HTML strings. Pure, so Node tests can read what is drawn.
 // The question a task asks its owner is never drawn: "needs you" is a marker that opens the chat.
 import type { Step, TaskRow } from '../protocol'
+import { BADGE, CONTROL, TYPE } from './tokens'
 import { ago, SIZE, waitsOn, type ChipState, type Graph, type Lane, type LaneNode } from './model'
 
 export const esc = (s: string) =>
@@ -21,15 +22,16 @@ function nodeSvg(n: LaneNode, cy: number, taskId: string): string {
   const tip = `<title>${esc(n.tip)}</title>`
   const ring = n.ring ? (n.pill ? '' : `<circle class="ring ${n.ring}" cx="${n.x}" cy="${cy}" r="${n.r + 4}"/>`) : ''
   const lines =
-    (n.line1 ? `<text class="l1${n.stage ? ' stage' : ''}" x="${n.x}" y="${cy + SIZE.chatR + 12}">${esc(n.line1)}</text>` : '') +
-    (n.line2 ? `<text class="l2" x="${n.x}" y="${cy + SIZE.chatR + 24}">${esc(n.line2)}</text>` : '')
+    // Baselines: 4px below the node, then one 16px line each (TYPE.label, TYPE.small).
+    (n.line1 ? `<text class="l1${n.stage ? ' stage' : ''}" x="${n.x}" y="${cy + SIZE.chatR + 4 + TYPE.label.line - 4}">${esc(n.line1)}</text>` : '') +
+    (n.line2 ? `<text class="l2" x="${n.x}" y="${cy + SIZE.chatR + 4 + TYPE.label.line + TYPE.small.line - 4}">${esc(n.line2)}</text>` : '')
   let shape: string
   if (n.pill) {
-    const h = SIZE.pillH
+    const h = BADGE.h
     const cls = n.ring ? n.ring : 'plain'
     shape =
       `<rect class="pill ${cls}" x="${n.x - n.pill.w / 2}" y="${cy - h / 2}" width="${n.pill.w}" height="${h}" rx="${h / 2}"/>` +
-      `<text class="pill-text ${cls}" x="${n.x}" y="${cy + 3.5}">${esc(n.pill.text)}</text>`
+      `<text class="pill-text ${cls}" x="${n.x}" y="${cy + TYPE.badge.px * 0.35}">${esc(n.pill.text)}</text>`
   } else if (n.stage) {
     shape = `<circle class="dot-stage ${n.stage}" cx="${n.x}" cy="${cy}" r="${n.r}"/>`
   } else {
@@ -43,7 +45,7 @@ function nodeSvg(n: LaneNode, cy: number, taskId: string): string {
 
 /** Up caret while open (collapse), down caret while folded (expand), as in the PR Reviews panel. */
 const caret = (open: boolean) =>
-  `<svg class="caret" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="${open ? 'M3.5 8.5L7 5l3.5 3.5' : 'M3.5 5.5L7 9l3.5-3.5'}"/></svg>`
+  `<svg class="caret" width="${CONTROL.icon}" height="${CONTROL.icon}" viewBox="0 0 14 14" aria-hidden="true"><path d="${open ? 'M3.5 8.5L7 5l3.5 3.5' : 'M3.5 5.5L7 9l3.5-3.5'}"/></svg>`
 
 /** "MR Product Owner · needs you · waits on MR Code QA · 6 messages · moved 4m ago". */
 function metaLine(l: Lane): string {

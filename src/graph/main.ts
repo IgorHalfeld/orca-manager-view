@@ -46,10 +46,10 @@ function ago(ms: number): string {
 
 const canvas = document.createElement('canvas').getContext('2d')
 const fontFamily = () => getComputedStyle(document.body).fontFamily || 'system-ui, sans-serif'
-/** Real text widths in the panel's font, so chip labels fit their pills. */
-const measure: Measure = (text, px, bold) => {
-  if (!canvas) return estimate(text, px, bold)
-  canvas.font = `${bold ? 600 : 400} ${px}px ${fontFamily()}`
+/** Real text widths in the panel's font, at the token's size and weight, so labels fit their slots. */
+const measure: Measure = (text, font) => {
+  if (!canvas) return estimate(text, font)
+  canvas.font = `${font.weight} ${font.px}px ${fontFamily()}`
   return canvas.measureText(text).width
 }
 
@@ -57,8 +57,8 @@ function render(): void {
   const now = Date.now()
   const s = snapshot
   // Lay out to the panel's real width: sizes stay in px, nothing is stretched.
-  // The panel's padding (24) and a card's padding and border (22).
-  const width = Math.max(220, (app.clientWidth || document.documentElement.clientWidth) - 24 - 22)
+  // The panel's padding (24) and a card's padding and border (26).
+  const width = Math.max(220, (app.clientWidth || document.documentElement.clientWidth) - 24 - 26)
   const graph = s ? buildGraph(s, filters, now, width, measure, collapsed) : null
   const bots = s?.bots ?? []
   const botOptions = [`<option value="">All bots</option>`, ...bots.map((b) => `<option value="${esc(b.name)}"${b.name === filters.bot ? ' selected' : ''}>${esc(b.name)}</option>`)]

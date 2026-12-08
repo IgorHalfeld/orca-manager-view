@@ -26,7 +26,19 @@ A live diagram of everything your Orca bots are doing. A product-owner bot hands
   - green: done (only with "closed" on).
 - **Clicks.** Click a chat node to open that chat (`orca bot chats open <chat> --bot <bot> --focus`), the PR pill to open the PR, or a lane's header to open the task's chat. Hover a header for a small card with the steps and what blocks it. Bots with no open task sit in one line under the legend.
 - **Cards and collapse.** Each task is a card, styled like the PR Reviews panel: a ghost caret button, the key and title (click to open the task's chat), and a muted line with the bot, state, where it waits, message count and last move. The caret folds the card to that header plus a one-line summary of its flow ("Product Owner → worker → MR Code QA → #2160 ✗"). "Collapse all" / "Expand all" folds every card the filters show. Folded cards are kept in the plugin's storage, so they stay folded across reloads (ids of tasks that are gone are dropped).
-- Everything is laid out in real pixels for the panel's width: 12px headers, 10px labels, nothing stretched.
+- Everything is laid out in real pixels for the panel's width, with nothing stretched. Text sizes match Orca's own panel components (the PR Reviews panel) and are defined once in `src/graph/tokens.ts`:
+
+  | Token | Size and weight | Orca component |
+  | --- | --- | --- |
+  | panel title | 16px semibold | Heading level 1 |
+  | card key | 14px semibold | Heading level 2 |
+  | titles, meta, controls | 14px regular | Text (default size sm) |
+  | node names | 12px medium | Text size xs, weight medium |
+  | small print | 12px regular | Text size xs |
+  | pills | 12px medium, 20px high | Badge |
+  | buttons | 32px high | Button and IconButton at size sm |
+
+  These were read from Orca's renderer (the Tailwind `--text-*` theme in `client-*.css`, and the classes in `PluginDeclarativeView-*.js`), not guessed.
 - **Details** tab: one compact row per task, with its step tracker and Chat, PR and Linear buttons.
 - At the top: how many tasks need you, how many are blocked, the bot filter, "only blocked" and "closed".
 

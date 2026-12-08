@@ -4,6 +4,7 @@ import { buildSnapshot } from '../domain/snapshot'
 import type { Snapshot, TaskRow } from '../protocol'
 import { CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
 import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, fit, type Lane } from './model'
+import { TYPE } from './tokens'
 import { detailsHtml, legendHtml, renderLanes } from './render'
 
 const MIN = 60_000
@@ -86,7 +87,7 @@ test('a task with no traffic is a short lane; narrow panels fold extra chats int
 })
 
 test('labels fit their slots and are cut on whole words', () => {
-  assert.equal(fit('Decide: shared series pipeline', estimate('Decide: shared…', 12, false), 12, false, estimate), 'Decide: shared…')
+  assert.equal(fit('Decide: shared series pipeline', estimate('Decide: shared…', TYPE.body), TYPE.body, estimate), 'Decide: shared…')
   for (const l of graph().lanes) {
     for (const n of l.nodes) assert.ok(!/\w…\w/.test(n.line2))
     assert.ok(!l.head.title.endsWith(' …'))
