@@ -1,7 +1,8 @@
 // The derivation rules (src/domain/flow.ts, messages.ts, snapshot.ts) over fixture CLI output.
 import { assert, test } from 'orca/testing'
 import type { PrInfo, Snapshot, TaskRow, Validation } from '../protocol'
-import { CHAD, inputsOf, NOW, PO, world } from '../test/fixtures'
+import { CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
+import { askedByHandle, prNumbersIn } from './lanes'
 import { blockedReasons, classifyValidator, deriveSteps, waitNote, type FlowInput } from './flow'
 import { keysIn, linearKey, linearSlug } from './linear'
 import { applyDelta, buildSnapshot, diffSnapshots, rollupChecks } from './snapshot'
@@ -286,4 +287,30 @@ test('a task without a chat points at its bot’s Home chat', () => {
   w.items[PO][4] = { ...w.items[PO][4], chat: null }
   const s = buildSnapshot(inputsOf(w), { now: NOW, includeClosed: false, staleMs: STALE })
   assert.deepEqual(task(s, `${PO}#244`).chat, { id: '11111111-0000-4000-8000-0000000000a0', title: 'Home', home: true })
+})
+
+test('a chat’s lastAsked is read for its sender’s handle only; PR numbers in titles', () => {
+  assert.equal(askedByHandle('──── From: MR PRODUCT OWNER (orca_session_id:ABD763B5-E9F4) (question) ──── Subject: x (y)'), 'orca_session_id:abd763b5-e9f4')
+  assert.equal(askedByHandle('──── From: STRUCTWORKER_CB7A (structworker_cb7a-46e8) (question) ────'), 'structworker_cb7a-46e8')
+  assert.equal(askedByHandle('Just a note'), null)
+  assert.equal(askedByHandle(null), null)
+  assert.deepEqual(prNumbersIn('Code QA: #2124 MadePiece, PR 2163 and https://github.com/a/b/pull/2160'), ['#2124', '#2163', '#2160'])
+})
+
+test('lanes: one per task chat with its items joined, QA chats attached; deltas carry the lanes that moved', () => {
+  const s = snap()
+  const lane = (chat: string) => s.lanes.find((l) => l.id === `chat:${chat}`)!
+  assert.deepEqual(lane(CHATS.timeline).items.map((i) => i.number).sort(), [243, 244])
+  assert.equal(lane(CHATS.timeline).status, 'waiting', 'its most urgent item')
+  assert.deepEqual(lane(CHATS.story).members.map((m) => m.id), [CHATS.story, CHATS.bizStory])
+  assert.equal(lane(CHATS.chadHome).items[0].number, 300)
+  assert.equal(lane(CHATS.planning).status, 'idle')
+  assert.ok(!JSON.stringify(s.lanes).includes('17:00 rule'), 'what a chat was asked stays in the chat')
+  const w = world()
+  w.chats['MR Data QA'][1].lastActivityAt = NOW - 60_000
+  const next = snap(false, w)
+  const delta = diffSnapshots(s, next)!
+  assert.deepEqual(delta.laneUpserts.map((l) => l.id), [`chat:${CHATS.dataOrphan}`])
+  assert.deepEqual(delta.upserts, [])
+  assert.deepEqual(applyDelta(s, delta).lanes, next.lanes)
 })

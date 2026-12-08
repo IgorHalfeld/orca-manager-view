@@ -6,7 +6,8 @@
 // node_modules/.bin has them): scripts/screenshot/setup.sh installs them in ~/.cache/manager-view-shot.
 //   scripts/screenshot/setup.sh                      # once
 //   node scripts/screenshot/shoot.cjs [--width 960] [--height 600] [--theme dark] [--wrap]
-//     [--scenario demo|fixtures|<snapshot.json>] [--out docs/screenshot.png]
+//     [--scenario demo|fixtures|<snapshot.json>] [--out docs/screenshot.png] [--all]
+// --all presses "Show N more" until every lane is drawn, so every lane is checked.
 // A live snapshot: orca plugin dev request . mv.snapshot --json > /tmp/live.json, then --scenario /tmp/live.json.
 const path = require('node:path')
 const os = require('node:os')
@@ -33,6 +34,7 @@ const width = Number(arg('width', '960'))
 const height = Number(arg('height', '600'))
 const theme = arg('theme', 'dark')
 const wrap = process.argv.includes('--wrap')
+const showAll = process.argv.includes('--all')
 const scenario = arg('scenario', 'demo')
 const out = path.resolve(root, arg('out', 'docs/screenshot.png'))
 
@@ -97,6 +99,7 @@ async function bundle(contents, format) {
   await page.addScriptTag({ content: panel })
   await page.waitForSelector('.lane-card')
   await page.waitForTimeout(300)
+  while (showAll && (await page.$('.more-lanes'))) await page.click('.more-lanes')
   // Moving dots on recent edges would land anywhere; freeze them at their start.
   await page.addStyleTag({ content: '*{animation:none!important}' })
   // Nothing clipped or overlapping: labels apart and inside their diagram, pill text inside its

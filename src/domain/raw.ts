@@ -75,7 +75,16 @@ export interface RawChat {
   title: string | null
   lastActivityAt?: number
   home?: boolean
+  /** Whose Home it is ("owner"). */
+  homeOf?: string | null
+  /** The chat the command ran from. */
+  self?: boolean
   closed?: boolean
+  /** The last message the chat was asked, headed "From: <name> (<handle>) (<type>)". Only its handle is read. */
+  lastAsked?: string | null
+  lastSaid?: string | null
+  /** The handle from lastAsked, parsed once by the worker; lastAsked and lastSaid are then dropped. */
+  askedBy?: string | null
 }
 
 /** `orca orchestration inbox --full --json` message. */

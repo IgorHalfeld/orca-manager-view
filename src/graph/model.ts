@@ -1,26 +1,38 @@
 // Snapshot -> the flow diagram, laid out in real pixels for the panel's width (no viewBox stretch).
-// One lane per task, newest activity first. A lane reads left to right: the bot's Home chat where
-// the task started -> the task's own chat -> the chats and workers it talked to (validators,
-// reviewers, its workers), in the order it first reached them -> PR -> review -> merged. Edges are
-// the task's real messages between those nodes. Nodes are coloured by their bot; the node where the
-// task waits now has a ring in its state colour. Pure (no DOM): text width comes from `measure`
-// (canvas in the panel, an estimate in tests).
-import type { FlowEnd, Snapshot, TaskRow } from '../protocol'
+// One lane per task chat (and per Home chat, and per QA chat no lane claimed), needs-you first,
+// then newest activity. A lane reads left to right: the bot's Home chat where its item started ->
+// the lane's own chat -> the chats and workers it talked to or opened (validators, reviewers, its
+// workers), in the order it first reached them -> PR -> review -> merged (only when it has items).
+// Edges are the lane's real messages between those nodes. Nodes are coloured by their bot; the node
+// where the lane waits now has a ring in its state colour. Pure (no DOM): text width comes from
+// `measure` (canvas in the panel, an estimate in tests).
+import type { FlowEnd, LaneRow, Snapshot } from '../protocol'
 import { BADGE, TYPE, type Font } from './tokens'
+
+/** How far back a chat's activity keeps it on the diagram. */
+export type WindowKey = '24h' | '7d' | '30d'
+export const WINDOWS: Record<WindowKey, number> = { '24h': 24 * 3_600_000, '7d': 7 * 24 * 3_600_000, '30d': 30 * 24 * 3_600_000 }
 
 export interface GraphFilters {
   bot: string
   onlyBlocked: boolean
   showClosed: boolean
+  window: WindowKey
 }
+
+/** Lanes drawn before "show N more": the rest wait behind it, so a big Orca stays quick to draw. */
+export const LANE_LIMIT = 20
 
 /** One row per lane, folding what does not fit (default), or wrapping onto more rows. */
 export type LaneLayout = 'row' | 'wrap'
 
-export const DEFAULT_GRAPH_FILTERS: GraphFilters = { bot: '', onlyBlocked: false, showClosed: false }
+export const DEFAULT_GRAPH_FILTERS: GraphFilters = { bot: '', onlyBlocked: false, showClosed: false, window: '7d' }
 
-/** you: waits for the owner; blocked: on a bot, a gate, CI or a review; running; waiting (its own wait note, or planned); done. */
-export type ChipState = 'you' | 'blocked' | 'running' | 'waiting' | 'done'
+/**
+ * you: waits for the owner; blocked: on a bot, a gate, CI or a review; running; waiting (its own
+ * wait note, or planned); idle: a chat with nothing pending; done.
+ */
+export type ChipState = 'you' | 'blocked' | 'running' | 'waiting' | 'idle' | 'done'
 
 /** Text width in px for one of the type tokens. */
 export type Measure = (text: string, font: Font) => number
@@ -98,7 +110,7 @@ export interface LaneEdge {
 }
 
 export interface Lane {
-  task: TaskRow
+  task: LaneRow
   state: ChipState
   /** Folded to its header: no nodes or edges drawn. */
   collapsed: boolean
@@ -113,7 +125,7 @@ export interface Lane {
   cy: number
   /** The dotted spine through every row, as an SVG path. */
   spine: string
-  head: { key: string; title: string; titleX: number; age: string; lastAt: number }
+  head: { key: string; title: string; titleX: number; age: string; lastAt: number; count: number }
   nodes: LaneNode[]
   edges: LaneEdge[]
 }
@@ -122,39 +134,84 @@ export interface Graph {
   width: number
   height: number
   lanes: Lane[]
+  /** Lanes the filters keep but that wait behind "show N more". */
+  more: number
   /** Bots drawn, as [name, colour index], for the legend. */
   bots: [string, number][]
+  /** Bots with no chat in the window. */
   idle: string[]
+  /** Distinct chats in the lanes the filters keep (folded and "show more" ones too), and per bot. */
+  chats: number
+  chatsByBot: Record<string, number>
   needsYou: number
-  blocked: number
-  open: number
+  /** Lanes whose ring is on another chat or worker: a bot owes them an answer. */
+  waitingOnBot: number
+  running: number
+  /** Lanes the filters keep. */
+  shown: number
 }
 
-export function chipState(t: TaskRow): ChipState {
+const ACTIVE_ASK_MS = 60 * 60_000
+
+export function chipState(t: LaneRow): ChipState {
   if (!t.open) return 'done'
-  if (t.status === 'needs_you') return 'you'
-  // A waiting item's own wait note is waiting, not blocked; anything else that blocks it is.
-  if (t.blocked.some((b) => b.kind !== 'waiting')) return 'blocked'
-  if (t.status === 'in_progress') return 'running'
-  return 'waiting'
+  if (t.items.length) {
+    if (t.status === 'needs_you') return 'you'
+    // A waiting item's own wait note is waiting, not blocked; anything else that blocks it is.
+    if (t.blocked.some((b) => b.kind !== 'waiting')) return 'blocked'
+    if (t.status === 'in_progress') return 'running'
+    return 'waiting'
+  }
+  // A chat with no item: waiting on whoever owes it an answer, running while it moves or works on
+  // a question it was asked, else idle.
+  const at = waitsOn(t)
+  if (at.startsWith('worker:')) return 'running'
+  if (at !== ownKey(t)) return 'blocked'
+  const own = memberKeys(t)
+  const asked = t.flow.some((m) => m.answeredAt === null && own.has(m.to.key) && !own.has(m.from.key) && t.updatedAt - m.at < ACTIVE_ASK_MS)
+  if (t.live || t.chatState === 'working' || asked) return 'running'
+  return 'idle'
 }
 
-/** Bots a task involves: its own, the ones it asked, the ones its messages reached. */
-export function botsOf(t: TaskRow): Set<string> {
-  const out = new Set([t.bot, ...t.validations.map((v) => v.bot)])
+/** The lane's own chats: its chat and the QA chats it opened. */
+const memberKeys = (t: LaneRow) => new Set([ownKey(t), ...t.members.map((m) => `chat:${m.id}`)])
+
+/** Bots a lane involves: its own, the chats it opened, the ones it asked, the ones its messages reached. */
+export function botsOf(t: LaneRow): Set<string> {
+  const out = new Set([t.bot, ...t.members.map((m) => m.bot), ...t.validations.map((v) => v.bot)])
   for (const m of t.flow) for (const e of [m.from, m.to]) if (e.bot) out.add(e.bot)
   return out
 }
 
-/** Tasks the filters keep: open (or closed too), involving the bot, only blocked. */
-export function filterTasks(s: Snapshot, f: GraphFilters): TaskRow[] {
-  return s.tasks.filter(
+/** Chats a lane draws: its members and every chat its messages reached. */
+export function chatsOf(t: LaneRow): Map<string, string> {
+  const out = new Map(t.members.map((m) => [m.id, m.bot] as [string, string]))
+  if (t.origin) out.set(t.origin.id, t.bot)
+  for (const m of t.flow) for (const e of [m.from, m.to]) if (e.kind === 'chat' && e.chatId && e.bot && !out.has(e.chatId)) out.set(e.chatId, e.bot)
+  return out
+}
+
+/** Moved inside the window, or holds an open item (an item never drops off while open). */
+const inWindow = (t: LaneRow, f: GraphFilters, now: number) => now - lastActivity(t) <= WINDOWS[f.window] || t.items.some((i) => i.open)
+
+/**
+ * Lanes the filters keep: in the window, open (or closed too), involving the bot, only blocked. A
+ * Home lane with no item and no mail of its own is left out when another lane draws its chat.
+ */
+export function filterLanes(s: Snapshot, f: GraphFilters, now: number): LaneRow[] {
+  const kept = s.lanes.filter(
     (t) =>
+      inWindow(t, f, now) &&
       (t.open || f.showClosed) &&
       (!f.bot || botsOf(t).has(f.bot)) &&
       (!f.onlyBlocked || chipState(t) === 'you' || chipState(t) === 'blocked')
   )
+  const drawn = new Set(kept.filter((t) => t.kind !== 'home').flatMap((t) => [...chatsOf(t).keys()]))
+  return kept.filter((t) => !(t.kind === 'home' && !t.items.length && !t.flow.length && t.chat && drawn.has(t.chat.id)))
 }
+
+/** Needs-you first, then newest activity. */
+export const laneSort = (a: LaneRow, b: LaneRow) => Number(chipState(b) === 'you') - Number(chipState(a) === 'you') || lastActivity(b) - lastActivity(a)
 
 /** Whole words up to `max` characters; a single longer word is cut with an ellipsis. */
 export function shortWords(text: string, max: number): string {
@@ -183,12 +240,12 @@ export function fit(text: string, width: number, font: Font, measure: Measure): 
 /** A bot's name without the words many bots share ("MR Code QA" -> "Code QA") when space is short. */
 const shortBot = (bot: string) => bot.replace(/^MR\s+/, '').replace(/\s+bot$/i, '')
 
-export const lastActivity = (t: TaskRow) => Math.max(t.updatedAt, t.flow.length ? t.flow[t.flow.length - 1].at : 0)
+export const lastActivity = (t: LaneRow) => Math.max(t.updatedAt, t.flow.length ? t.flow[t.flow.length - 1].at : 0)
 
-const ownKey = (t: TaskRow) => (t.chat ? `chat:${t.chat.id}` : 'chat:')
+const ownKey = (t: LaneRow) => (t.chat ? `chat:${t.chat.id}` : 'chat:')
 
 /** The node a task waits on now: the owner (its chat), a pending ask's target, CI, a review, a running worker, else its chat. */
-export function waitsOn(t: TaskRow): string {
+export function waitsOn(t: LaneRow): string {
   const own = ownKey(t)
   if (!t.open) return 'merged'
   if (t.status === 'needs_you') return own
@@ -206,8 +263,9 @@ export function waitsOn(t: TaskRow): string {
 }
 
 /** Ring colour at the waiting node: red needs the owner, amber on a bot or CI, blue running, green done. */
-function ringState(t: TaskRow, at: string): ChipState {
+function ringState(t: LaneRow, at: string): ChipState | null {
   const s = chipState(t)
+  if (s === 'idle') return null
   if (s === 'you' || s === 'done') return s
   if (at.startsWith('worker:')) return 'running'
   if (at !== ownKey(t)) return 'blocked'
@@ -216,7 +274,7 @@ function ringState(t: TaskRow, at: string): ChipState {
 
 const CHECK_MARK: Record<string, string> = { success: '✓', failure: '✗', pending: '…', neutral: '✓' }
 
-function prPill(t: TaskRow): string | null {
+function prPill(t: LaneRow): string | null {
   const live = t.prs.filter((p) => p.state === 'open' || p.state === 'draft')
   const pr = live[0] ?? t.prs.find((p) => p.state === 'merged') ?? null
   if (!pr) return null
@@ -224,7 +282,7 @@ function prPill(t: TaskRow): string | null {
   return `#${pr.number}${mark}${live.length > 1 ? ` +${live.length - 1}` : ''}`
 }
 
-function prTip(t: TaskRow): string {
+function prTip(t: LaneRow): string {
   if (!t.prs.length) return 'No PR yet'
   return t.prs
     .map((p) => `PR #${p.number} ${p.state}${p.checks ? `, checks ${p.checks}` : ''}${p.review ? `, ${p.review.toLowerCase().replace(/_/g, ' ')}` : ''}`)
@@ -238,7 +296,7 @@ interface Slot {
 }
 
 /** Lays out one task's lane at `top`. */
-export function layoutLane(t: TaskRow, top: number, width: number, now: number, colorOf: (bot: string | null) => number, measure: Measure, wrap = false): Lane {
+export function layoutLane(t: LaneRow, top: number, width: number, now: number, colorOf: (bot: string | null) => number, measure: Measure, wrap = false): Lane {
   const own = ownKey(t)
   const at = waitsOn(t)
   const state = chipState(t)
@@ -256,6 +314,13 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     if (e.kind === 'other' && !e.bot) continue
     people.push({ key, kind: e.kind === 'worker' ? 'worker' : e.kind === 'other' ? 'other' : 'chat', end: e })
   }
+  // The QA and review chats it opened, with no message in the inbox, in the order they moved.
+  for (const m of t.members) {
+    const key = `chat:${m.id}`
+    if (key !== own && !people.some((p) => p.key === key)) {
+      people.push({ key, kind: 'chat', end: { key, kind: 'chat', bot: m.bot, label: m.title, chatId: m.id, home: m.home } })
+    }
+  }
   // Running workers of the task with no message yet still show.
   for (const w of t.workers) {
     const key = `worker:${w.ref}`
@@ -271,7 +336,8 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   const prActive = pill !== null && !merged
   const reviewActive = step('review') === 'active' || step('review') === 'blocked'
   const pillW = (text: string) => Math.ceil(measure(text, TYPE.badge)) + BADGE.padX * 2
-  const stages: { kind: 'pr' | 'review' | 'merged'; pill: string | null; stage: 'done' | 'todo' | 'active'; tip: string; label: string }[] = [
+  // A chat with no item has no PR to follow: no stages.
+  const stages: { kind: 'pr' | 'review' | 'merged'; pill: string | null; stage: 'done' | 'todo' | 'active'; tip: string; label: string }[] = !t.items.length && !t.prs.length ? [] : [
     { kind: 'pr', pill: prActive ? pill : null, stage: prActive ? 'active' : step('pr') === 'done' || merged ? 'done' : 'todo', tip: prTip(t), label: 'PR' },
     {
       kind: 'review',
@@ -352,7 +418,7 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     // A worker no item links is still this task's: its bot's.
     const bot = e?.bot ?? (isOwn || p.kind === 'origin' || p.kind === 'worker' ? t.bot : null)
     const workerLabel = e?.label && e.label !== 'worker' ? `worker: ${e.label}` : 'worker'
-    const label2 = p.kind === 'origin' ? 'Home' : isOwn ? (t.chat?.home ? 'Home' : 'task chat') : p.kind === 'worker' ? workerLabel : e?.label ?? ''
+    const label2 = p.kind === 'origin' ? 'Home' : isOwn ? (t.chat?.home ? 'Home' : t.kind === 'qa' ? 'QA chat' : 'task chat') : p.kind === 'worker' ? workerLabel : e?.label ?? ''
     const chatId = p.kind === 'origin' ? t.origin!.id : isOwn ? t.chat?.id ?? null : e?.chatId ?? null
     const name = bot ?? e?.label ?? 'unknown'
     const textW = w - 6
@@ -563,10 +629,10 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     spine += r === 0 ? `M${rd(first.x)} ${rd(cys[0])} H${rd(last.x)}` : ` ${turnDown(cys[r - 1], gapYs[r - 1])} ${turnIn(cys[r], first.x)} H${rd(last.x)}`
   }
 
-  const key = t.linearKey ?? `#${t.number}`
+  const key = t.kind === 'home' ? 'Home' : t.linearKey ?? (t.number ? `#${t.number}` : '')
   const lastAt = lastActivity(t)
   const age = ago(now - lastAt)
-  const titleX = SIZE.keyX + measure(key, TYPE.heading) + 6
+  const titleX = SIZE.keyX + (key ? measure(key, TYPE.heading) + 6 : 0)
   const titleRoom = width - SIZE.pad - measure(age, TYPE.small) - 10 - titleX
   return {
     task: t,
@@ -579,13 +645,16 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
     height: bottom - top,
     cy: cys[0],
     spine,
-    head: { key, title: fit(t.title, titleRoom, TYPE.body, measure), titleX: rd(titleX), age, lastAt },
+    head: { key, title: fit(t.title, titleRoom, TYPE.body, measure), titleX: rd(titleX), age, lastAt, count: t.items.length },
     nodes: nodes.map((nd) => ({ ...nd, x: rd(nd.x) })),
     edges
   }
 }
 
-/** `collapsed`: task ids folded to their header. `wrap`: every lane wraps (true) or only these task ids. */
+/**
+ * `collapsed`: lane ids folded to their header. `wrap`: every lane wraps (true) or only these ids.
+ * `limit`: lanes laid out; the rest are counted in `more`.
+ */
 export function buildGraph(
   s: Snapshot,
   f: GraphFilters,
@@ -593,33 +662,42 @@ export function buildGraph(
   width: number,
   measure: Measure = estimate,
   collapsed: ReadonlySet<string> = new Set(),
-  wrap: boolean | ReadonlySet<string> = false
+  wrap: boolean | ReadonlySet<string> = false,
+  limit = Infinity
 ): Graph {
-  const tasks = filterTasks(s, f).sort((a, b) => lastActivity(b) - lastActivity(a))
+  const kept = filterLanes(s, f, now).sort(laneSort)
   // Colours follow the bot list, so a bot keeps its colour between redraws.
   const names = s.bots.map((b) => b.name)
   const colorOf = (bot: string | null) => (bot === null ? -1 : names.indexOf(bot))
   const lanes: Lane[] = []
   let y = SIZE.pad
-  for (const t of tasks) {
+  for (const t of kept.slice(0, limit)) {
     const lane = layoutLane(t, y, width, now, colorOf, measure, wrap === true || (wrap !== false && wrap.has(t.id)))
     if (collapsed.has(t.id)) Object.assign(lane, { collapsed: true, height: SIZE.headH })
     lanes.push(lane)
     y += lane.height + SIZE.laneGap
   }
-  const involved = new Set(s.tasks.filter((t) => t.open).flatMap((t) => [...botsOf(t)]))
+  const chats = new Map<string, string>()
+  for (const t of kept) for (const [id, bot] of chatsOf(t)) chats.set(id, bot)
+  const chatsByBot: Record<string, number> = {}
+  for (const bot of chats.values()) chatsByBot[bot] = (chatsByBot[bot] ?? 0) + 1
+  const involved = new Set(kept.flatMap((t) => [...botsOf(t)]))
   const idle = names.filter((b) => !involved.has(b) && (!f.bot || f.bot === b))
   const drawn = new Set(lanes.filter((l) => !l.collapsed).flatMap((l) => l.nodes.flatMap((n) => [n.color, ...(n.dots ?? []).map((d) => d.color)])))
-  const open = s.tasks.filter((t) => t.open && (!f.bot || botsOf(t).has(f.bot)))
+  const states = kept.map((t) => chipState(t))
   return {
     width,
     height: Math.max(y - SIZE.laneGap + SIZE.pad, SIZE.pad * 2),
     lanes,
+    more: Math.max(0, kept.length - lanes.length),
     bots: names.map((b, i) => [b, i] as [string, number]).filter(([, i]) => drawn.has(i)),
     idle,
-    needsYou: open.filter((t) => chipState(t) === 'you').length,
-    blocked: open.filter((t) => chipState(t) === 'blocked').length,
-    open: open.length
+    chats: chats.size,
+    chatsByBot,
+    needsYou: states.filter((x) => x === 'you').length,
+    waitingOnBot: kept.filter((t, i) => states[i] === 'blocked' && /^(chat|worker):/.test(waitsOn(t)) && waitsOn(t) !== ownKey(t)).length,
+    running: states.filter((x) => x === 'running').length,
+    shown: kept.length
   }
 }
 

@@ -110,6 +110,68 @@ export interface TaskRow {
   closedAt: number | null
 }
 
+export type LaneKind = 'task' | 'home' | 'qa'
+/** A lane's status: its most urgent item's, or idle for a chat with no item. */
+export type LaneStatus = ItemStatus | 'idle'
+
+/** A chat drawn in a lane: its own chat first, then the validator, QA and review chats it reached. */
+export interface LaneChat {
+  id: string
+  bot: string
+  title: string
+  home: boolean
+  /** lastActivityAt (ms). */
+  at: number
+}
+
+/** An item joined onto its chat's lane. */
+export interface ItemRef {
+  id: string
+  number: number
+  title: string
+  status: ItemStatus
+  open: boolean
+  linearKey: string | null
+}
+
+/**
+ * One lane: a task chat (a non-Home chat, usually one piece of work), a bot's Home chat, or a QA
+ * chat no lane could claim. Items in the chat are joined onto it; their PRs, steps and blocks are
+ * the lane's. Fields shared with TaskRow keep its names, so the diagram reads both alike.
+ */
+export interface LaneRow {
+  /** `chat:<chat id>`, or `home:<bot>` for items of a bot with no Home chat listed. */
+  id: string
+  kind: LaneKind
+  bot: string
+  /** The item's title when it has one, else the chat's (a QA chat without the asking bot's prefix). */
+  title: string
+  /** Its most urgent item's number, 0 without items. */
+  number: number
+  status: LaneStatus
+  open: boolean
+  linearKey: string | null
+  linearUrl: string | null
+  chat: { id: string; title: string; home: boolean } | null
+  origin: { id: string; title: string } | null
+  /** Its own chat first, then the chats linked to it (oldest activity first). */
+  members: LaneChat[]
+  /** A QA chat's asking bot, from its title ("MR Product Owner: Biz QA: …"). */
+  askedBy: string | null
+  items: ItemRef[]
+  flow: FlowMessage[]
+  chatState: TaskRow['chatState']
+  /** Its chat moved in the last few minutes. */
+  live: boolean
+  steps: Step[]
+  blocked: BlockReason[]
+  validations: Validation[]
+  prs: PrInfo[]
+  workers: WorkerInfo[]
+  updatedAt: number
+  closedAt: number | null
+}
+
 export interface FeedEntry {
   id: string
   type: string
@@ -144,7 +206,10 @@ export interface Snapshot {
   fetchedAt: number
   includeClosed: boolean
   bots: BotInfo[]
+  /** One row per bot item. */
   tasks: TaskRow[]
+  /** One row per lane: what the diagram draws. */
+  lanes: LaneRow[]
   feed: FeedEntry[]
   errors: SourceError[]
 }
@@ -155,6 +220,8 @@ export interface SnapshotDelta {
   includeClosed: boolean
   upserts: TaskRow[]
   removed: string[]
+  laneUpserts: LaneRow[]
+  laneRemoved: string[]
   /** The whole feed when it changed, else null. */
   feed: FeedEntry[] | null
   bots: BotInfo[] | null

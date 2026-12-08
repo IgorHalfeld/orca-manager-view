@@ -27,6 +27,13 @@ export const CHATS = {
   queue: '11111111-0000-4000-8000-000000000002',
   fresh: '11111111-0000-4000-8000-000000000003',
   timeline: '11111111-0000-4000-8000-000000000004',
+  planning: '11111111-0000-4000-8000-000000000005',
+  old: '11111111-0000-4000-8000-000000000006',
+  gone: '11111111-0000-4000-8000-000000000007',
+  bizStory: '22222222-0000-4000-8000-000000000001',
+  codeQueue: '33333333-0000-4000-8000-000000000001',
+  dataOrphan: '44444444-0000-4000-8000-000000000001',
+  chadRun: '55555555-0000-4000-8000-000000000001',
   poHome: '11111111-0000-4000-8000-0000000000a0',
   bizHome: '22222222-0000-4000-8000-0000000000a0',
   codeHome: '33333333-0000-4000-8000-0000000000a0',
@@ -34,7 +41,19 @@ export const CHATS = {
   chadHome: '55555555-0000-4000-8000-0000000000a0'
 }
 
-const chat = (id: string, title: string | null, home = false, at = NOW - 10 * MIN): RawChat => ({ id, title, lastActivityAt: at, home, closed: false })
+const chat = (id: string, title: string | null, home = false, at = NOW - 10 * MIN, extra: Partial<RawChat> = {}): RawChat => ({
+  id,
+  title,
+  lastActivityAt: at,
+  home,
+  ...(home ? { homeOf: 'owner' } : {}),
+  self: false,
+  closed: false,
+  lastAsked: null,
+  lastSaid: 'Done.',
+  ...extra
+})
+const DAY = 24 * 60 * MIN
 
 export const CHAT_LISTS: Record<string, RawChat[]> = {
   [PO]: [
@@ -42,12 +61,32 @@ export const CHAT_LISTS: Record<string, RawChat[]> = {
     chat(CHATS.queue, 'Queue messages accept unknown fields'),
     chat(CHATS.fresh, 'Sector lead wait'),
     chat(CHATS.timeline, 'Timeline discussion'),
+    // No item: a lane of its own, 3 days old (in 7d, not in 24h).
+    chat(CHATS.planning, 'Planning the next rows', false, NOW - 3 * DAY),
+    // Older than any window: dropped.
+    chat(CHATS.old, 'Old planning', false, NOW - 40 * DAY),
+    // Closed: only with "closed" on.
+    chat(CHATS.gone, 'Closed chat', false, NOW - 60 * MIN, { closed: true }),
     chat(CHATS.poHome, 'Home', true)
   ],
-  [BIZ]: [chat(CHATS.bizHome, 'Home', true)],
-  [CODE]: [chat(CHATS.codeHome, 'Home', true)],
-  [DATA]: [chat(CHATS.dataHome, null, true)],
-  [CHAD]: [chat(CHATS.chadHome, 'Home', true)]
+  [BIZ]: [
+    chat(CHATS.bizHome, 'Home', true),
+    // Opened with --chat new from the story chat: its lastAsked names the sender.
+    chat(CHATS.bizStory, 'MR Product Owner: Biz QA: DEV-2699 story hand-over', false, NOW - 30 * MIN, {
+      lastAsked: `──── From: MR PRODUCT OWNER (orca_session_id:${'11111111-0000-4000-8000-000000000001'}) (question) ──── Subject: Biz QA: DEV-2699 story hand-over Please check the 17:00 rule`
+    })
+  ],
+  [CODE]: [
+    chat(CHATS.codeHome, 'Home', true),
+    // No mail or sender: its Linear key and PR number tie it to the queue lane.
+    chat(CHATS.codeQueue, 'MR Product Owner: Code QA: DEV-2700 strict on send (#2160)', false, NOW - 2 * 60 * MIN)
+  ],
+  [DATA]: [
+    chat(CHATS.dataHome, null, true),
+    // Nothing ties it to a lane: a short lane of its own.
+    chat(CHATS.dataOrphan, 'MR Product Owner: Data QA: DEV-2400 marks store', false, NOW - 2 * DAY)
+  ],
+  [CHAD]: [chat(CHATS.chadHome, 'Home', true), chat(CHATS.chadRun, 'Review requests run 12', false, NOW - 2 * 60 * MIN)]
 }
 
 const pr = (n: number, state: string, checks: string | null, review: string | null, title: string, checkedAt = NOW - 30 * MIN) => ({

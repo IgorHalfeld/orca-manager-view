@@ -1,8 +1,8 @@
 // The Manager View panel (an html frame): the diagram by default, a compact Details tab. It never
 // polls: it holds one `mv.watch` open (the worker polls only then) and applies `mv.changed` deltas.
 import { applyDelta } from '../domain/snapshot'
-import { STORAGE_KEYS, type Snapshot, type TaskRow } from '../protocol'
-import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, filterTasks, type GraphFilters, type LaneLayout, type Measure } from './model'
+import { STORAGE_KEYS, type LaneRow, type Snapshot } from '../protocol'
+import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, filterLanes, LANE_LIMIT, laneSort, WINDOWS, type GraphFilters, type LaneLayout, type Measure, type WindowKey } from './model'
 import { cardHtml, detailsHtml, esc, legendHtml, renderLanes } from './render'
 import { STYLE } from './style'
 
@@ -19,12 +19,14 @@ let layout: LaneLayout = 'row'
 /** Lanes whose folded chats were clicked open: they wrap even in one-row mode (until the toggle changes). */
 const opened = new Set<string>()
 let tab: 'diagram' | 'details' = 'diagram'
+/** Lanes drawn: LANE_LIMIT, and LANE_LIMIT more per "show more" click. */
+let limit = LANE_LIMIT
 let note: { tone: 'neutral' | 'danger'; text: string } | null = null
 let failure: string | null = null
 let loading = false
 
 const isSnapshot = (v: unknown): v is Snapshot =>
-  Boolean(v) && typeof v === 'object' && Array.isArray((v as Snapshot).tasks) && Array.isArray((v as Snapshot).feed)
+  Boolean(v) && typeof v === 'object' && Array.isArray((v as Snapshot).tasks) && Array.isArray((v as Snapshot).lanes) && Array.isArray((v as Snapshot).feed)
 const message = (e: unknown) => (e as Error)?.message || 'The worker did not answer.'
 
 function take(next: Snapshot | null): void {
@@ -64,31 +66,44 @@ function render(): void {
   // Lay out to the panel's real width: sizes stay in px, nothing is stretched.
   // The panel's padding (24) and a card's padding and border (26).
   const width = Math.max(220, (app.clientWidth || document.documentElement.clientWidth) - 24 - 26)
-  const graph = s ? buildGraph(s, filters, now, width, measure, collapsed, layout === 'wrap' || opened) : null
+  const graph = s ? buildGraph(s, filters, now, width, measure, collapsed, layout === 'wrap' || opened, limit) : null
   const bots = s?.bots ?? []
   const botOptions = [`<option value="">All bots</option>`, ...bots.map((b) => `<option value="${esc(b.name)}"${b.name === filters.bot ? ' selected' : ''}>${esc(b.name)}</option>`)]
   const errors = s?.errors ?? []
   let view = ''
   if (!s) view = `<p class="muted empty">${loading ? 'Reading bots, items and messages…' : 'Nothing yet.'}</p>`
   else if (tab === 'diagram') {
-    view = graph!.lanes.length ? renderLanes(graph!, now) : `<p class="muted empty">${filters.onlyBlocked ? 'Nothing blocked.' : 'No open tasks.'}</p>`
+    view = graph!.lanes.length ? renderLanes(graph!, now) : `<p class="muted empty">${filters.onlyBlocked ? 'Nothing blocked.' : `No chat moved in the last ${filters.window}.`}</p>`
     view +=
       legendHtml(graph!) +
       `<div class="legend"><span><span class="dot you"></span>needs you</span><span><span class="dot blocked"></span>on a bot or CI</span>` +
-      `<span><span class="dot running"></span>running</span><span><span class="dot waiting"></span>waiting</span>` +
+      `<span><span class="dot running"></span>running</span><span><span class="dot waiting"></span>waiting</span><span><span class="dot idle"></span>idle</span>` +
       (filters.showClosed ? `<span><span class="dot done"></span>done</span>` : '') +
       `<span>- - unanswered</span></div>`
   } else {
-    view = detailsHtml(filterTasks(s, filters).map((t) => ({ task: t, state: chipState(t) })))
+    view = detailsHtml(
+      filterLanes(s, filters, now)
+        .sort(laneSort)
+        .slice(0, limit)
+        .map((t) => ({ task: t, state: chipState(t) }))
+    )
+    if (graph!.more) view += `<button class="more-lanes" data-action="more">Show ${graph!.more} more</button>`
   }
   app.innerHTML =
     `<div class="top"><h1>Manager View</h1><button data-action="refresh"${loading ? ' disabled' : ''}>${loading ? 'Refreshing…' : 'Refresh'}</button></div>` +
     `<div class="counts">${
       graph
-        ? `<span class="count-you" title="Tasks waiting for your answer">● ${graph.needsYou} need you</span><span class="count-blocked" title="Blocked on a bot, a gate, checks or a review">${graph.blocked} blocked</span><span>${graph.open} open</span><span>updated ${ago(now - s!.fetchedAt)} ago</span>`
+        ? `<span title="Chats drawn in the lanes these filters keep">${graph.chats} chats shown</span>` +
+          `<span class="count-you" title="Lanes waiting for your answer">● ${graph.needsYou} need you</span>` +
+          `<span class="count-blocked" title="Lanes waiting on another bot's chat or a worker">${graph.waitingOnBot} waiting on a bot</span>` +
+          `<span class="count-running" title="Lanes a bot or worker is working on now">${graph.running} running</span>` +
+          `<span>updated ${ago(now - s!.fetchedAt)} ago</span>`
         : ''
     }</div>` +
     `<div class="controls"><select data-action="bot" aria-label="Bot">${botOptions.join('')}</select>` +
+    `<select class="window" data-action="window" aria-label="Active within" title="Show chats that moved within">${(Object.keys(WINDOWS) as WindowKey[])
+      .map((w) => `<option value="${w}"${w === filters.window ? ' selected' : ''}>${w}</option>`)
+      .join('')}</select>` +
     `<label class="toggle"><input type="checkbox" data-action="blocked"${filters.onlyBlocked ? ' checked' : ''}>only blocked</label>` +
     `<label class="toggle"><input type="checkbox" data-action="closed"${filters.showClosed ? ' checked' : ''}>closed</label>` +
     `<label class="toggle" title="Continue long lanes on more rows instead of folding chats"><input type="checkbox" data-action="wrap"${layout === 'wrap' ? ' checked' : ''}>wrap</label>` +
@@ -102,11 +117,11 @@ function render(): void {
     (note ? `<div class="note ${note.tone}">${esc(note.text)}</div>` : '')
 }
 
-function task(id: string): TaskRow | undefined {
-  return snapshot?.tasks.find((t) => t.id === id)
+function task(id: string): LaneRow | undefined {
+  return snapshot?.lanes.find((t) => t.id === id)
 }
 
-async function openChat(t: TaskRow): Promise<void> {
+async function openChat(t: LaneRow): Promise<void> {
   if (!t.chat) {
     note = { tone: 'danger', text: `${t.bot} has no chat to open.` }
     return render()
@@ -139,7 +154,7 @@ async function openUrl(url: string): Promise<void> {
 
 function saveCollapsed(next: Set<string>): void {
   // Only ids still in the snapshot are kept, so closed tasks do not pile up.
-  const live = new Set(snapshot?.tasks.map((t) => t.id) ?? [])
+  const live = new Set(snapshot?.lanes.map((t) => t.id) ?? [])
   collapsed = new Set([...next].filter((id) => live.has(id)))
   void orca.storage.set(COLLAPSED_KEY, [...collapsed] as never).catch(() => {})
   render()
@@ -168,6 +183,7 @@ function openFolded(id: string): void {
 function saveFilters(next: GraphFilters): void {
   const scopeChanged = next.showClosed !== filters.showClosed
   filters = next
+  limit = LANE_LIMIT
   void orca.storage.set(FILTERS_KEY, filters as never).catch(() => {})
   render()
   if (scopeChanged) {
@@ -228,8 +244,12 @@ app.addEventListener('click', (ev) => {
     return render()
   }
   if (action === 'refresh') void refresh()
+  if (action === 'more') {
+    limit += LANE_LIMIT
+    return render()
+  }
   if (action === 'fold') {
-    const ids = snapshot ? filterTasks(snapshot, filters).map((t) => t.id) : []
+    const ids = snapshot ? filterLanes(snapshot, filters, Date.now()).map((t) => t.id) : []
     const allFolded = ids.every((id) => collapsed.has(id))
     const next = new Set(collapsed)
     for (const id of ids) allFolded ? next.delete(id) : next.add(id)
@@ -241,6 +261,7 @@ app.addEventListener('change', (ev) => {
   const el = ev.target as HTMLInputElement & HTMLSelectElement
   const action = el.getAttribute('data-action')
   if (action === 'bot') saveFilters({ ...filters, bot: el.value })
+  if (action === 'window' && el.value in WINDOWS) saveFilters({ ...filters, window: el.value as WindowKey })
   if (action === 'blocked') saveFilters({ ...filters, onlyBlocked: el.checked })
   if (action === 'closed') saveFilters({ ...filters, showClosed: el.checked })
   if (action === 'wrap') saveLayout(el.checked ? 'wrap' : 'row')
@@ -318,6 +339,7 @@ async function start(): Promise<void> {
   if (savedLayout === 'wrap') layout = 'wrap'
   if (Array.isArray(folded)) collapsed = new Set(folded.filter((id): id is string => typeof id === 'string'))
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) filters = { ...DEFAULT_GRAPH_FILTERS, ...(saved as Partial<GraphFilters>) }
+  if (!(filters.window in WINDOWS)) filters.window = DEFAULT_GRAPH_FILTERS.window
   if (isSnapshot(cached)) take(cached)
   loading = !snapshot
   render()

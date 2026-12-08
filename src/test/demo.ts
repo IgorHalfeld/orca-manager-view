@@ -2,7 +2,8 @@
 // The bots, chats, tickets, PRs and messages are invented; nothing here comes from a real Orca.
 // It shows one of each thing the diagram draws: a full fan-out to validators with a PR and a
 // review asking for changes, a task that needs the owner, a running worker, a PR waiting on CI,
-// an unanswered question with its wait, and two short lanes.
+// an unanswered question to a QA chat the task opened, two short lanes, a Home lane holding two
+// items, a chat with no item, and a QA chat no lane claims.
 import { buildSnapshot } from '../domain/snapshot'
 import type { RawBot, RawChat, RawGhPr, RawInputs, RawItem, RawLink, RawMessage, RawPrInfo, RawWorker } from '../domain/raw'
 import type { Snapshot } from '../protocol'
@@ -38,6 +39,9 @@ const C = {
   referral: id(5),
   archive: id(6),
   billing: id(7),
+  referralSchema: id(8),
+  releaseNotes: id(9),
+  retryCode: id(10),
   leadHome: id(100),
   rulesHome: id(101),
   codeHome: id(102),
@@ -46,24 +50,25 @@ const C = {
   docsHome: id(105)
 }
 const s = (chat: string) => `orca_session_id:${chat}`
-const chat = (chatId: string, title: string, home = false): RawChat => ({ id: chatId, title, lastActivityAt: NOW - 5 * MIN, home, closed: false })
+const chat = (chatId: string, title: string, home = false, ago = 5): RawChat => ({ id: chatId, title, lastActivityAt: NOW - ago * MIN, home, closed: false })
 
 const CHATS: Record<string, RawChat[]> = {
   [LEAD]: [
-    chat(C.invoice, 'Invoice export currency'),
-    chat(C.trial, 'Trial reminder copy'),
-    chat(C.invites, 'Invite expiry'),
-    chat(C.search, 'Orders search speed'),
-    chat(C.referral, 'Referral source'),
-    chat(C.archive, 'Notification settings cleanup'),
-    chat(C.billing, 'Billing provider switch'),
-    chat(C.leadHome, 'Home', true)
+    chat(C.invoice, 'Invoice export currency', false, 1),
+    chat(C.trial, 'Trial reminder copy', false, 9),
+    chat(C.invites, 'Invite expiry', false, 30),
+    chat(C.search, 'Orders search speed', false, 6),
+    chat(C.referral, 'Referral source', false, 34),
+    chat(C.archive, 'Notification settings cleanup', false, 200),
+    chat(C.billing, 'Billing provider switch', false, 240),
+    chat(C.leadHome, 'Home', true, 60)
   ],
-  [RULES]: [chat(C.rulesHome, 'Home', true)],
-  [CODE]: [chat(C.codeHome, 'Home', true)],
-  [SCHEMA]: [chat(C.schemaHome, 'Home', true)],
-  [REVIEW]: [chat(C.reviewHome, 'Home', true)],
-  [DOCS]: [chat(C.docsHome, 'Home', true)]
+  [RULES]: [chat(C.rulesHome, 'Home', true, 20)],
+  // A chat opened for one task (`--chat new`): it joins that task's lane.
+  [CODE]: [chat(C.codeHome, 'Home', true, 16), chat(C.retryCode, `${LEAD}: Code QA: APP-290 retry policy`, false, 2 * 24 * 60)],
+  [SCHEMA]: [chat(C.schemaHome, 'Home', true, 78), chat(C.referralSchema, `${LEAD}: Data QA: APP-329 referral column`, false, 34)],
+  [REVIEW]: [chat(C.reviewHome, 'Home', true, 1)],
+  [DOCS]: [chat(C.docsHome, 'Home', true, 12 * 24 * 60), chat(C.releaseNotes, 'Release notes for 4.2', false, 45)]
 }
 
 const pr = (n: number, state: string, checks: string | null, review: string | null, title: string): RawPrInfo => ({
@@ -142,6 +147,12 @@ const ITEMS: RawItem[] = [
   item(57, 'APP-301', 'Switch to the new billing provider', 'waiting', C.billing, 240, { wait: { note: 'Owner adds the API keys' } })
 ]
 
+/** Two review requests in Review Desk's Home: one lane with a count. */
+const REVIEW_ITEMS: RawItem[] = [
+  item(61, 'APP-311', 'Review northwind/web #482', 'in_progress', C.reviewHome, 1, { owner: { name: REVIEW }, assignee: { kind: 'bot', name: REVIEW }, description: '' }),
+  item(62, 'APP-326', 'Review northwind/web #489', 'planned', C.reviewHome, 6, { owner: { name: REVIEW }, assignee: { kind: 'bot', name: REVIEW }, description: '' })
+].map((i) => ({ ...i, chat: { id: C.reviewHome, kind: 'home', title: 'Home' } }))
+
 let seq = 0
 const msg = (type: string, from: string, to: string, subject: string, ago: number, extra: Partial<RawMessage> = {}): RawMessage => ({
   id: `dm${++seq}`,
@@ -193,7 +204,9 @@ function messages(): RawMessage[] {
     ...ask(s(C.search), s(C.schemaHome), 'Data QA: APP-326 orders index', 93, 78),
     // APP-329: Rules Check answered, Schema Check has not.
     ...ask(s(C.referral), s(C.rulesHome), 'Biz QA: APP-329 referral rules', 50, 44),
-    ...ask(s(C.referral), s(C.schemaHome), 'Data QA: APP-329 referral column', 34, null)
+    ...ask(s(C.referral), s(C.referralSchema), 'Data QA: APP-329 referral column', 34, null),
+    // A chat with no item asks Rules Check once.
+    ...ask(s(C.releaseNotes), s(C.rulesHome), 'Release notes 4.2: is the trial change public?', 50, 45)
   ]
   // Newest first, as inbox prints them.
   return list.sort((a, b) => b.created_at.localeCompare(a.created_at))
@@ -223,7 +236,7 @@ export function demoInputs(): RawInputs {
   }
   return {
     bots: structuredClone(BOTS),
-    items: { [LEAD]: structuredClone(ITEMS), [RULES]: [], [CODE]: [], [SCHEMA]: [], [REVIEW]: [], [DOCS]: [] },
+    items: { [LEAD]: structuredClone(ITEMS), [RULES]: [], [CODE]: [], [SCHEMA]: [], [REVIEW]: structuredClone(REVIEW_ITEMS), [DOCS]: [] },
     chats: structuredClone(CHATS),
     events: {},
     messages: messages(),

@@ -1,6 +1,7 @@
 // Polls the CLIs while a panel holds a watch lease, builds the snapshot, and posts what changed.
 // Items and mail have no plugin events, so they are read every POLL_MS; slower sources are cached
 // for their TTL. Nothing runs while no panel is open.
+import { askedByHandle } from '../domain/lanes'
 import { buildSnapshot, diffSnapshots, isOpen, livePrRefs } from '../domain/snapshot'
 import { itemKey } from '../domain/messages'
 import type { RawBot, RawChat, RawGate, RawGhPr, RawInputs, RawItem, RawItemEvent, RawMessage, RawWorker } from '../domain/raw'
@@ -10,13 +11,13 @@ import * as cli from './orca-cli'
 export const POLL_MS = 5_000
 /** After the last lease ends, keep polling this long so a renewing panel sees no gap. */
 export const GRACE_MS = 10_000
-export const TTL = { bots: 60_000, chats: 30_000, workers: 30_000, gates: 30_000, gh: 60_000 }
+export const TTL = { bots: 60_000, chats: 15_000, workers: 30_000, gates: 30_000, gh: 60_000 }
 const EVENTS_KEPT = 10
 
 export interface Sources {
   bots(): Promise<RawBot[]>
   items(bot: string, all: boolean): Promise<RawItem[]>
-  chats(bot: string): Promise<RawChat[]>
+  chats(bot: string, all: boolean): Promise<RawChat[]>
   itemEvents(number: number, after?: string): Promise<RawItemEvent[]>
   inbox(): Promise<RawMessage[]>
   workers(): Promise<RawWorker[]>
@@ -65,6 +66,8 @@ export class Poller {
   private bots: Cached<RawBot[]> | null = null
   private items = new Map<string, RawItem[]>()
   private chats = new Map<string, Cached<RawChat[]>>()
+  /** Per chat, what was read from it at its lastActivityAt: only chats that moved are read again. */
+  private chatMemo = new Map<string, { at: number; chat: RawChat }>()
   private workers: Cached<RawWorker[]> | null = null
   private gates = new Map<string, Cached<RawGate[]>>()
   private gh = new Map<string, Cached<RawGhPr>>()
@@ -154,16 +157,16 @@ export class Poller {
     const bots = this.bots?.value ?? []
     if (!bots.length && errors.length) {
       // Nothing to show without bots: keep the last snapshot, with the error.
-      const kept: Snapshot = prev ? { ...prev, errors } : { fetchedAt: now, includeClosed, bots: [], tasks: [], feed: [], errors }
+      const kept: Snapshot = prev ? { ...prev, errors } : { fetchedAt: now, includeClosed, bots: [], tasks: [], lanes: [], feed: [], errors }
       return this.publish(prev, kept)
     }
 
     await Promise.all([
       ...bots.map((b) => sources.items(b.name, includeClosed).then((v) => this.items.set(b.name, v), fail(`items of ${b.name}`))),
       ...bots.map((b) =>
-        this.fresh(this.chats.get(b.name), TTL.chats, force)
+        this.fresh(this.chats.get(`${b.name}|${includeClosed}`), TTL.chats, force)
           ? null
-          : sources.chats(b.name).then((v) => this.chats.set(b.name, { at: now, value: v }), fail(`chats of ${b.name}`))
+          : sources.chats(b.name, includeClosed).then((v) => this.chats.set(`${b.name}|${includeClosed}`, { at: now, value: v.map((c) => this.readChat(c)) }), fail(`chats of ${b.name}`))
       ),
       sources.inbox().then((v) => (this.messages = v), fail('inbox')),
       this.fresh(this.workers, TTL.workers, force) ? null : sources.workers().then((v) => (this.workers = { at: now, value: v }), fail('workers'))
@@ -178,7 +181,7 @@ export class Poller {
     const inputs: RawInputs = {
       bots,
       items,
-      chats: Object.fromEntries(bots.map((b) => [b.name, this.chats.get(b.name)?.value ?? []])),
+      chats: Object.fromEntries(bots.map((b) => [b.name, this.chats.get(`${b.name}|${includeClosed}`)?.value ?? []])),
       events: Object.fromEntries([...this.events].map(([k, v]) => [k, v.events])),
       messages: this.messages,
       workers: this.workers?.value ?? [],
@@ -194,6 +197,20 @@ export class Poller {
       linearWorkspace: settings.linearWorkspace
     })
     return this.publish(prev, next)
+  }
+
+  /**
+   * A chat as the snapshot needs it: lastAsked is read for its sender's handle only, and its text
+   * (and lastSaid) is dropped. A chat whose lastActivityAt did not move is not read again.
+   */
+  private readChat(c: RawChat): RawChat {
+    const at = c.lastActivityAt ?? 0
+    const memo = this.chatMemo.get(c.id)
+    if (memo && memo.at === at && memo.chat.closed === c.closed && memo.chat.title === c.title) return memo.chat
+    const { lastAsked, lastSaid: _said, ...rest } = c
+    const chat: RawChat = { ...rest, askedBy: askedByHandle(lastAsked) }
+    this.chatMemo.set(c.id, { at, chat })
+    return chat
   }
 
   private async publish(prev: Snapshot | null, next: Snapshot): Promise<Snapshot> {
@@ -272,19 +289,32 @@ export class Poller {
 export function splitDelta(delta: SnapshotDelta, budget = 200_000): SnapshotDelta[] {
   if (JSON.stringify(delta).length <= budget) return [delta]
   const parts: SnapshotDelta[] = []
-  let batch: SnapshotDelta['upserts'] = []
+  let tasks: SnapshotDelta['upserts'] = []
+  let lanes: SnapshotDelta['laneUpserts'] = []
   let size = 0
-  const flush = (first: boolean) => {
-    parts.push({ ...delta, upserts: batch, removed: first ? delta.removed : [], feed: first ? delta.feed : null, bots: first ? delta.bots : null })
-    batch = []
+  const flush = () => {
+    const first = parts.length === 0
+    parts.push({
+      ...delta,
+      upserts: tasks,
+      removed: first ? delta.removed : [],
+      laneUpserts: lanes,
+      laneRemoved: first ? delta.laneRemoved : [],
+      feed: first ? delta.feed : null,
+      bots: first ? delta.bots : null
+    })
+    tasks = []
+    lanes = []
     size = 0
   }
-  for (const task of delta.upserts) {
-    const n = JSON.stringify(task).length
-    if (batch.length && size + n > budget / 2) flush(parts.length === 0)
-    batch.push(task)
+  const rows = [...delta.upserts.map((row) => ({ task: row })), ...delta.laneUpserts.map((row) => ({ lane: row }))]
+  for (const row of rows) {
+    const n = JSON.stringify(row).length
+    if ((tasks.length || lanes.length) && size + n > budget / 2) flush()
+    if ('task' in row) tasks.push(row.task)
+    else lanes.push(row.lane)
     size += n
   }
-  flush(parts.length === 0)
+  flush()
   return parts
 }

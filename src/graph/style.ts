@@ -3,7 +3,7 @@ import { typeVars } from './tokens'
 
 // Every text size is a token from tokens.ts (Orca's component sizes), never a number here.
 export const STYLE = `
-:root { ${typeVars()} color-scheme: light dark; --you: #e5484d; --blocked: #f08c00; --running: #3b82f6; --waiting: #9ca3af; --done: #30a46c; }
+:root { ${typeVars()} color-scheme: light dark; --you: #e5484d; --blocked: #f08c00; --running: #3b82f6; --waiting: #9ca3af; --idle: #9ca3af; --done: #30a46c; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--orca-background); color: var(--orca-foreground); font-family: var(--orca-font-sans, system-ui, sans-serif); font-size: var(--mv-body); font-weight: var(--mv-body-weight); line-height: var(--mv-body-line); }
 #app { padding: 10px 12px 16px; }
@@ -34,7 +34,7 @@ label.toggle { display: inline-flex; gap: 4px; align-items: center; color: var(-
 .lane-text:focus-visible { outline: 2px solid var(--orca-ring); border-radius: 4px; }
 .lane-title { font-size: var(--mv-body); font-weight: var(--mv-body-weight); line-height: var(--mv-body-line); }
 .lane-title b { font-size: var(--mv-heading); font-weight: var(--mv-heading-weight); line-height: var(--mv-heading-line); margin-right: 2px; }
-.lane-text:hover .lane-title span:last-child { text-decoration: underline; text-underline-offset: 2px; }
+.lane-text:hover .lane-title .lane-name { text-decoration: underline; text-underline-offset: 2px; }
 .lane-meta { font-size: var(--mv-secondary); font-weight: var(--mv-secondary-weight); line-height: var(--mv-secondary-line); color: var(--orca-muted-foreground); margin-top: 2px; }
 .lane-summary { font-size: var(--mv-small); font-weight: var(--mv-small-weight); line-height: var(--mv-small-line); color: var(--orca-muted-foreground); margin-top: 2px; }
 .lane-title .dot { margin-right: 6px; }
@@ -43,6 +43,10 @@ label.toggle { display: inline-flex; gap: 4px; align-items: center; color: var(-
 .state.running, .ring.running { fill: var(--running); stroke: var(--running); }
 .state.waiting, .ring.waiting { fill: var(--waiting); stroke: var(--waiting); }
 .state.done, .ring.done { fill: var(--done); stroke: var(--done); }
+.count { font-size: var(--mv-badge); font-weight: var(--mv-badge-weight); line-height: var(--mv-badge-line); color: var(--orca-muted-foreground); background: var(--orca-muted); border: 1px solid var(--orca-border); border-radius: 999px; padding: 0 6px; margin-left: 6px; white-space: nowrap; }
+.count-running { color: var(--running); font-weight: 600; }
+.more-lanes { margin-top: 8px; width: 100%; }
+select.window { width: auto; }
 .ring { fill: none !important; stroke-width: 2.5; }
 .spine { fill: none; stroke: var(--orca-border); stroke-width: 1; stroke-dasharray: 1 3; }
 .edge path { fill: none; stroke: var(--orca-muted-foreground); stroke-width: 1.4; opacity: .75; }
@@ -86,7 +90,7 @@ label.toggle { display: inline-flex; gap: 4px; align-items: center; color: var(-
 .node .body[class*=" c"] { stroke: var(--bot); fill: color-mix(in srgb, var(--bot) 35%, var(--orca-card, transparent)); }
 .dot[class*=" c"] { background: var(--bot); }
 .idle { color: var(--orca-muted-foreground); font-size: var(--mv-small); font-weight: var(--mv-small-weight); line-height: var(--mv-small-line); margin-top: 4px; }
-.dot.you { background: var(--you); } .dot.blocked { background: var(--blocked); } .dot.running { background: var(--running); } .dot.waiting { background: var(--waiting); } .dot.done { background: var(--done); }
+.dot.you { background: var(--you); } .dot.blocked { background: var(--blocked); } .dot.running { background: var(--running); } .dot.waiting { background: var(--waiting); } .dot.done { background: var(--done); } .dot.idle { background: transparent; box-shadow: inset 0 0 0 1.5px var(--idle); }
 .legend { display: flex; gap: 10px; flex-wrap: wrap; color: var(--orca-muted-foreground); font-size: var(--mv-small); font-weight: var(--mv-small-weight); line-height: var(--mv-small-line); margin-top: 6px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; margin-right: 4px; }
 #card { position: fixed; z-index: 5; max-width: 240px; padding: 8px; border-radius: var(--orca-radius, 8px); background: var(--orca-popover); color: var(--orca-popover-foreground); border: 1px solid var(--orca-border); box-shadow: 0 4px 16px rgba(0,0,0,.2); pointer-events: none; }

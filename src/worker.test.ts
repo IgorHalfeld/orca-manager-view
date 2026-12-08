@@ -38,6 +38,10 @@ test('refresh reads every source once and builds the snapshot', async () => {
   // Stored for the next panel, and posted to the open ones.
   assert.equal((host.data().storage.snapshot as unknown as Snapshot).tasks.length, 6)
   assert.equal(deltas(worker)[0].upserts.length, 6)
+  assert.equal(deltas(worker)[0].laneUpserts.length, snapshot.lanes.length)
+  // Only the sender's handle of lastAsked is kept; its text and lastSaid never leave the worker.
+  const stored = JSON.stringify(host.data().storage.snapshot)
+  assert.ok(!stored.includes('17:00 rule') && !stored.includes('Done.'))
   assert.deepEqual(worker.refusals, [])
 })
 
@@ -72,6 +76,9 @@ test('recent scope asks for closed items too', async () => {
   worker = await mountWorker(main, { host: mockHost() })
   const { snapshot } = (await worker.request('mv.refresh', { includeClosed: true })) as { snapshot: Snapshot }
   assert.ok(fake.calls.some((c) => c.includes(`bot item list --bot ${PO} --limit 100 --all`)))
+  // Closed chats and earlier Home chats too.
+  assert.ok(fake.calls.some((c) => c.includes(`bot chats --bot ${PO} --all`)))
+  assert.ok(snapshot.lanes.some((l) => l.id === 'chat:11111111-0000-4000-8000-000000000007' && !l.open))
   assert.ok(snapshot.includeClosed)
   assert.ok(snapshot.tasks.some((t) => t.id === `${PO}#200` && !t.open))
 })
@@ -155,7 +162,7 @@ test('agent status for a chat shows on its task', async () => {
 test('big deltas are split under the post size cap', () => {
   const w = world()
   const fake = { tasks: Array.from({ length: 40 }, (_, i) => ({ id: `t${i}`, title: 'x'.repeat(10_000) })) }
-  const delta = { fetchedAt: 1, includeClosed: false, upserts: fake.tasks as never, removed: ['gone'], feed: [], bots: [], errors: [] }
+  const delta = { fetchedAt: 1, includeClosed: false, upserts: fake.tasks as never, laneUpserts: [], laneRemoved: [], removed: ['gone'], feed: [], bots: [], errors: [] }
   const parts = splitDelta(delta, 100_000)
   assert.ok(parts.length > 1)
   assert.ok(parts.every((p) => JSON.stringify(p).length < 100_000))

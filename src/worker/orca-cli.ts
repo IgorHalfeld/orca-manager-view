@@ -61,8 +61,9 @@ export async function fetchItems(bot: string, all: boolean): Promise<RawItem[]> 
   return (await orca<{ items?: RawItem[] }>(`items of ${bot}`, args)).items ?? []
 }
 
-export const fetchChats = async (bot: string): Promise<RawChat[]> =>
-  (await orca<{ chats?: RawChat[] }>(`chats of ${bot}`, ['bot', 'chats', '--bot', bot])).chats ?? []
+/** A bot's chats; with `all` also the closed ones and earlier Home chats. */
+export const fetchChats = async (bot: string, all = false): Promise<RawChat[]> =>
+  (await orca<{ chats?: RawChat[] }>(`chats of ${bot}`, ['bot', 'chats', '--bot', bot, ...(all ? ['--all'] : [])])).chats ?? []
 
 /** `item show <n> [--after <eventId>]`: its events, oldest first. */
 export const fetchItemEvents = async (number: number, after?: string): Promise<RawItemEvent[]> =>

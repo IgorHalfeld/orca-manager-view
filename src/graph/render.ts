@@ -1,6 +1,6 @@
 // The diagram and the Details list as HTML strings. Pure, so Node tests can read what is drawn.
 // The question a task asks its owner is never drawn: "needs you" is a marker that opens the chat.
-import type { Step, TaskRow } from '../protocol'
+import type { LaneRow, Step } from '../protocol'
 import { BADGE, CONTROL, TYPE } from './tokens'
 import { ago, FOLD, SIZE, waitsOn, type ChipState, type Graph, type Lane, type LaneNode } from './model'
 
@@ -12,6 +12,7 @@ export const STATE_TEXT: Record<ChipState, string> = {
   blocked: 'blocked',
   running: 'running',
   waiting: 'waiting',
+  idle: 'idle',
   done: 'done'
 }
 
@@ -70,15 +71,18 @@ function nodeSvg(n: LaneNode, taskId: string): string {
 const caret = (open: boolean) =>
   `<svg class="caret" width="${CONTROL.icon}" height="${CONTROL.icon}" viewBox="0 0 14 14" aria-hidden="true"><path d="${open ? 'M3.5 8.5L7 5l3.5 3.5' : 'M3.5 5.5L7 9l3.5-3.5'}"/></svg>`
 
-/** "MR Product Owner · needs you · waits on MR Code QA · 6 messages · moved 4m ago". */
+/** "MR Product Owner · needs you · waits on MR Code QA · 3 items · 6 messages · moved 4m ago". */
 function metaLine(l: Lane): string {
   const t = l.task
   const at = l.nodes.find((n) => n.ring)
   // Named from the task's messages, so it reads the same when the chat is folded.
   const end = at ? t.flow.flatMap((m) => [m.from, m.to]).find((e) => e.key === waitsOn(t)) : undefined
   const where = !at ? '' : at.kind === 'pr' ? 'CI' : at.kind === 'review' ? 'review' : end ? (end.kind === 'worker' ? 'a worker' : end.bot ?? end.label) : at.line1 || at.line2
-  const parts = [t.bot, STATE_TEXT[l.state]]
+  const parts = [t.bot, t.askedBy ? `asked by ${t.askedBy}` : '', STATE_TEXT[l.state]]
   if (where && l.state !== 'done') parts.push(at!.key === (t.chat ? `chat:${t.chat.id}` : '') ? (l.state === 'you' ? 'in its chat' : '') : `waits on ${where}`)
+  if (t.items.length > 1) parts.push(`${t.items.length} items`)
+  const linked = t.members.length - 1
+  if (linked > 0) parts.push(`${linked} linked chat${linked === 1 ? '' : 's'}`)
   if (t.flow.length) parts.push(`${t.flow.length} message${t.flow.length === 1 ? '' : 's'}`)
   parts.push(`moved ${l.head.age} ago`)
   return parts.filter(Boolean).join(' · ')
@@ -118,20 +122,21 @@ const rd = (n: number) => Math.round(n * 10) / 10
 /** Bot colours in the palette (CSS classes c0..c7). */
 export const PALETTE = 8
 
-/** One card per task: a caret that folds it, the key and title (opens its chat), a meta line, then its flow. */
+/** One card per lane: a caret that folds it, the key and title (opens its chat), a meta line, then its flow. */
 export function renderLanes(g: Graph, now: number): string {
   const defs = `<svg class="defs" width="0" height="0" aria-hidden="true"><defs>${MARK('plain')}${MARK('recent')}${MARK('waiting')}</defs></svg>`
   const cards = g.lanes
     .map((l) => {
       const t = l.task
       const open = !l.collapsed
-      const name = `${l.head.key} ${t.title}`
+      const name = `${l.head.key ? `${l.head.key} ` : ''}${t.title}`
+      const count = l.head.count > 1 ? ` <span class="count" title="${l.head.count} items in this chat">${l.head.count} items</span>` : ''
       return (
         `<section class="lane-card ${l.state}${open ? '' : ' collapsed'}" data-lane="${esc(t.id)}">` +
         `<div class="lane-top">` +
         `<button class="icon-btn" data-toggle="${esc(t.id)}" aria-expanded="${open}" aria-label="${esc(`${open ? 'Collapse' : 'Expand'} ${name}`)}" title="${open ? 'Collapse' : 'Expand'}">${caret(open)}</button>` +
         `<div class="lane-text" data-open-chat="${esc(t.id)}" data-task-head="${esc(t.id)}" role="button" tabindex="0" title="Open its chat">` +
-        `<div class="lane-title"><span class="dot ${l.state}"></span><b>${esc(l.head.key)}</b> <span>${esc(t.title)}</span></div>` +
+        `<div class="lane-title"><span class="dot ${l.state}"></span>${l.head.key ? `<b>${esc(l.head.key)}</b> ` : ''}<span class="lane-name">${esc(t.title)}</span>${count}</div>` +
         `<div class="lane-meta">${esc(metaLine(l))}</div>` +
         (open ? '' : `<div class="lane-summary">${esc(summaryLine(l))}</div>`) +
         `</div></div>` +
@@ -140,13 +145,14 @@ export function renderLanes(g: Graph, now: number): string {
       )
     })
     .join('')
-  return `${defs}<div class="lanes">${cards}</div>`
+  const more = g.more ? `<button class="more-lanes" data-action="more">Show ${g.more} more</button>` : ''
+  return `${defs}<div class="lanes">${cards}</div>${more}`
 }
 
 /** The bot colour legend and the compact row of bots with no open tasks. */
 export function legendHtml(g: Graph): string {
   const bots = g.bots.map(([b, i]) => `<span><span class="dot c${i % PALETTE}"></span>${esc(b)}</span>`).join('')
-  const idle = g.idle.length ? `<div class="idle" title="No open tasks and no messages on open tasks">No open tasks: ${g.idle.map(esc).join(' · ')}</div>` : ''
+  const idle = g.idle.length ? `<div class="idle" title="No chat of these bots moved in the window">No chats in this window: ${g.idle.map(esc).join(' · ')}</div>` : ''
   return `<div class="legend">${bots}</div>${idle}`
 }
 
@@ -159,7 +165,7 @@ export function stepsHtml(steps: Step[]): string {
 }
 
 /** Blocked kinds as short words; the owner's question is never spelled out. */
-export function blockedWords(t: TaskRow): string {
+export function blockedWords(t: LaneRow): string {
   const words: Record<string, string> = {
     needs_you: 'needs you',
     waiting: 'waiting',
@@ -172,20 +178,25 @@ export function blockedWords(t: TaskRow): string {
   return [...new Set(t.blocked.map((b) => words[b.kind] ?? b.kind))].join(' · ')
 }
 
-/** The small hover card: key, title, steps, what blocks it. */
-export function cardHtml(t: TaskRow, state: ChipState): string {
+/** A lane's key: Home, its Linear key, its item's number, or nothing. */
+export const laneKey = (t: LaneRow) => (t.kind === 'home' ? 'Home' : t.linearKey ?? (t.number ? `#${t.number}` : ''))
+
+/** The small hover card: key, title, steps, its items, what blocks it. */
+export function cardHtml(t: LaneRow, state: ChipState): string {
   const why = blockedWords(t)
+  const key = laneKey(t)
+  const items = t.items.length > 1 ? `<div class="muted small">${t.items.map((i) => esc(`#${i.number} ${i.title}`)).join('<br>')}</div>` : ''
   return (
-    `<div class="card-head"><span class="dot ${state}"></span><b>${esc(t.linearKey ?? `#${t.number}`)}</b> <span class="muted">${esc(t.bot)}</span></div>` +
-    `<div class="card-title">${esc(t.title)}</div>${stepsHtml(t.steps)}` +
+    `<div class="card-head"><span class="dot ${state}"></span>${key ? `<b>${esc(key)}</b> ` : ''}<span class="muted">${esc(t.bot)}</span></div>` +
+    `<div class="card-title">${esc(t.title)}</div>${t.steps.length ? stepsHtml(t.steps) : ''}${items}` +
     (why ? `<div class="card-why">${esc(why)}</div>` : '') +
     `<div class="muted small">Click opens its chat</div>`
   )
 }
 
-/** The Details tab: one compact row per task, with its open buttons. */
-export function detailsHtml(tasks: { task: TaskRow; state: ChipState }[]): string {
-  if (!tasks.length) return '<p class="muted empty">No tasks match.</p>'
+/** The Details tab: one compact row per lane, with its open buttons. */
+export function detailsHtml(tasks: { task: LaneRow; state: ChipState }[]): string {
+  if (!tasks.length) return '<p class="muted empty">No chats match.</p>'
   return tasks
     .map(({ task: t, state }) => {
       const prs = t.prs
@@ -195,8 +206,8 @@ export function detailsHtml(tasks: { task: TaskRow; state: ChipState }[]): strin
       const why = blockedWords(t)
       return (
         `<div class="row" data-task="${esc(t.id)}"><div class="row-main" data-open-chat="${esc(t.id)}" role="button" tabindex="0" title="Open its chat">` +
-        `<span class="dot ${state}"></span><b>${esc(t.linearKey ?? `#${t.number}`)}</b> <span class="row-title">${esc(t.title)}</span></div>` +
-        `<div class="row-sub">${stepsHtml(t.steps)}<span class="muted">${esc(t.bot)}</span>${why ? `<span class="why">${esc(why)}</span>` : ''}</div>` +
+        `<span class="dot ${state}"></span>${laneKey(t) ? `<b>${esc(laneKey(t))}</b> ` : ''}<span class="row-title">${esc(t.title)}</span></div>` +
+        `<div class="row-sub">${t.steps.length ? stepsHtml(t.steps) : ''}<span class="muted">${esc(t.bot)}${t.items.length > 1 ? ` · ${t.items.length} items` : ''}</span>${why ? `<span class="why">${esc(why)}</span>` : ''}</div>` +
         `<div class="row-actions"><button class="link" data-open-chat="${esc(t.id)}">Chat</button>${prs}${linear}</div></div>`
       )
     })

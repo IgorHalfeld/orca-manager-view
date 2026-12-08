@@ -1,6 +1,7 @@
 // Raw CLI output -> the Snapshot the panel draws, and the deltas the worker posts. Pure.
-import type { BotInfo, FeedEntry, FlowEnd, FlowMessage, ItemStatus, PrInfo, Snapshot, SnapshotDelta, TaskRow, Validation, WorkerInfo } from '../protocol'
+import type { BotInfo, FeedEntry, FlowEnd, FlowMessage, ItemStatus, LaneRow, PrInfo, Snapshot, SnapshotDelta, TaskRow, Validation, WorkerInfo } from '../protocol'
 import { blockedReasons, classifyValidator, deriveSteps, waitNote } from './flow'
+import { buildLanes } from './lanes'
 import { itemTexts, linearKey, linearSlug, linearUrl } from './linear'
 import {
   answeredAt,
@@ -296,6 +297,7 @@ export function buildSnapshot(inputs: RawInputs, opts: BuildOptions): Snapshot {
     tasks.push(buildTask(key, bot, item, mail.get(key) ?? { messages: [], runs: [] }, ctx))
   }
   tasks.sort(taskOrder)
+  const lanes = buildLanes({ inputs, index, tasks, replies, slug, now: opts.now, includeClosed: opts.includeClosed }).sort(laneOrder)
 
   const feed: FeedEntry[] = [...inputs.messages]
     .sort((a, b) => messageAt(b) - messageAt(a))
@@ -328,21 +330,39 @@ export function buildSnapshot(inputs: RawInputs, opts: BuildOptions): Snapshot {
     open: (inputs.items[b.name] ?? []).filter((i) => isOpen(i.status)).length
   }))
 
-  return { fetchedAt: opts.now, includeClosed: opts.includeClosed, bots, tasks, feed, errors: inputs.errors }
+  return { fetchedAt: opts.now, includeClosed: opts.includeClosed, bots, tasks, lanes, feed, errors: inputs.errors }
+}
+
+/** Newest activity first. */
+export const laneOrder = (a: LaneRow, b: LaneRow) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+
+function diffRows<T extends { id: string }>(prev: T[], next: T[]): { upserts: T[]; removed: string[] } {
+  const before = new Map(prev.map((t) => [t.id, JSON.stringify(t)]))
+  const upserts = next.filter((t) => before.get(t.id) !== JSON.stringify(t))
+  const ids = new Set(next.map((t) => t.id))
+  return { upserts, removed: [...before.keys()].filter((id) => !ids.has(id)) }
 }
 
 /** What changed between two snapshots; null when nothing did (fetchedAt aside). */
 export function diffSnapshots(prev: Snapshot | null, next: Snapshot): SnapshotDelta | null {
-  const before = new Map((prev?.tasks ?? []).map((t) => [t.id, JSON.stringify(t)]))
-  const upserts = next.tasks.filter((t) => before.get(t.id) !== JSON.stringify(t))
-  const ids = new Set(next.tasks.map((t) => t.id))
-  const removed = [...before.keys()].filter((id) => !ids.has(id))
+  const { upserts, removed } = diffRows(prev?.tasks ?? [], next.tasks)
+  const lanes = diffRows(prev?.lanes ?? [], next.lanes)
   const feed = JSON.stringify(prev?.feed) === JSON.stringify(next.feed) ? null : next.feed
   const bots = JSON.stringify(prev?.bots) === JSON.stringify(next.bots) ? null : next.bots
   const errorsChanged = JSON.stringify(prev?.errors ?? []) !== JSON.stringify(next.errors)
   const scopeChanged = prev?.includeClosed !== next.includeClosed
-  if (!upserts.length && !removed.length && !feed && !bots && !errorsChanged && !scopeChanged) return null
-  return { fetchedAt: next.fetchedAt, includeClosed: next.includeClosed, upserts, removed, feed, bots, errors: next.errors }
+  if (!upserts.length && !removed.length && !lanes.upserts.length && !lanes.removed.length && !feed && !bots && !errorsChanged && !scopeChanged) return null
+  return {
+    fetchedAt: next.fetchedAt,
+    includeClosed: next.includeClosed,
+    upserts,
+    removed,
+    laneUpserts: lanes.upserts,
+    laneRemoved: lanes.removed,
+    feed,
+    bots,
+    errors: next.errors
+  }
 }
 
 /** The panel's side of diffSnapshots: the snapshot after a delta, in task order. */
@@ -350,11 +370,15 @@ export function applyDelta(prev: Snapshot | null, delta: SnapshotDelta): Snapsho
   const tasks = new Map((prev?.tasks ?? []).map((t) => [t.id, t]))
   for (const id of delta.removed) tasks.delete(id)
   for (const t of delta.upserts) tasks.set(t.id, t)
+  const lanes = new Map((prev?.lanes ?? []).map((l) => [l.id, l]))
+  for (const id of delta.laneRemoved ?? []) lanes.delete(id)
+  for (const l of delta.laneUpserts ?? []) lanes.set(l.id, l)
   return {
     fetchedAt: delta.fetchedAt,
     includeClosed: delta.includeClosed,
     bots: delta.bots ?? prev?.bots ?? [],
     tasks: [...tasks.values()].sort(taskOrder),
+    lanes: [...lanes.values()].sort(laneOrder),
     feed: delta.feed ?? prev?.feed ?? [],
     errors: delta.errors
   }
