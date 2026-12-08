@@ -2,8 +2,8 @@
 // polls: it holds one `mv.watch` open (the worker polls only then) and applies `mv.changed` deltas.
 import { applyDelta } from '../domain/snapshot'
 import { STORAGE_KEYS, type Snapshot, type TaskRow } from '../protocol'
-import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, filterTasks, type GraphFilters } from './model'
-import { cardHtml, detailsHtml, esc, renderSvg } from './render'
+import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, filterTasks, type GraphFilters, type Measure } from './model'
+import { cardHtml, detailsHtml, esc, legendHtml, renderSvg } from './render'
 import { STYLE } from './style'
 
 const FILTERS_KEY = 'graphFilters'
@@ -41,20 +41,31 @@ function ago(ms: number): string {
   return m < 60 ? `${m}m` : `${Math.round(m / 60)}h`
 }
 
+const canvas = document.createElement('canvas').getContext('2d')
+const fontFamily = () => getComputedStyle(document.body).fontFamily || 'system-ui, sans-serif'
+/** Real text widths in the panel's font, so chip labels fit their pills. */
+const measure: Measure = (text, px, bold) => {
+  if (!canvas) return estimate(text, px, bold)
+  canvas.font = `${bold ? 600 : 400} ${px}px ${fontFamily()}`
+  return canvas.measureText(text).width
+}
+
 function render(): void {
   const now = Date.now()
   const s = snapshot
-  const graph = s ? buildGraph(s, filters, now) : null
+  // Lay out to the panel's real width: sizes stay in px, nothing is stretched.
+  const width = Math.max(240, (app.clientWidth || document.documentElement.clientWidth) - 24)
+  const graph = s ? buildGraph(s, filters, now, width, measure) : null
   const bots = s?.bots ?? []
   const botOptions = [`<option value="">All bots</option>`, ...bots.map((b) => `<option value="${esc(b.name)}"${b.name === filters.bot ? ' selected' : ''}>${esc(b.name)}</option>`)]
   const errors = s?.errors ?? []
   let view = ''
   if (!s) view = `<p class="muted empty">${loading ? 'Reading bots, items and messages…' : 'Nothing yet.'}</p>`
   else if (tab === 'diagram') {
-    view = graph!.chips.length || graph!.edges.length || graph!.nodes.length ? renderSvg(graph!, now) : '<p class="muted empty">No bots.</p>'
-    if (!graph!.chips.length) view += `<p class="muted empty">${filters.onlyBlocked ? 'Nothing blocked.' : 'No open tasks.'}</p>`
+    view = graph!.lanes.length ? renderSvg(graph!, now) : `<p class="muted empty">${filters.onlyBlocked ? 'Nothing blocked.' : 'No open tasks.'}</p>`
     view +=
-      `<div class="legend"><span><span class="dot you"></span>needs you</span><span><span class="dot blocked"></span>blocked</span>` +
+      legendHtml(graph!) +
+      `<div class="legend"><span><span class="dot you"></span>needs you</span><span><span class="dot blocked"></span>on a bot or CI</span>` +
       `<span><span class="dot running"></span>running</span><span><span class="dot waiting"></span>waiting</span>` +
       (filters.showClosed ? `<span><span class="dot done"></span>done</span>` : '') +
       `<span>- - unanswered</span></div>`
@@ -65,7 +76,7 @@ function render(): void {
     `<div class="top"><h1>Manager View</h1><button data-action="refresh"${loading ? ' disabled' : ''}>${loading ? 'Refreshing…' : 'Refresh'}</button></div>` +
     `<div class="counts">${
       graph
-        ? `<span class="count-you" title="Tasks waiting for your answer">● ${graph.needsYou} need you</span><span class="count-blocked">${graph.blocked} blocked</span><span>${s!.tasks.filter((t) => t.open).length} open</span><span>updated ${ago(now - s!.fetchedAt)} ago</span>`
+        ? `<span class="count-you" title="Tasks waiting for your answer">● ${graph.needsYou} need you</span><span class="count-blocked" title="Blocked on a bot, a gate, checks or a review">${graph.blocked} blocked</span><span>${graph.open} open</span><span>updated ${ago(now - s!.fetchedAt)} ago</span>`
         : ''
     }</div>` +
     `<div class="controls"><select data-action="bot" aria-label="Bot">${botOptions.join('')}</select>` +
@@ -87,10 +98,14 @@ async function openChat(t: TaskRow): Promise<void> {
     note = { tone: 'danger', text: `${t.bot} has no chat to open.` }
     return render()
   }
-  note = { tone: 'neutral', text: `Opening ${t.bot}'s chat…` }
+  return openChatOf(t.bot, t.chat.id)
+}
+
+async function openChatOf(bot: string, chatId: string): Promise<void> {
+  note = { tone: 'neutral', text: `Opening ${bot}'s chat…` }
   render()
   try {
-    const answer = await orca.plugin.request('mv.openChat', { bot: t.bot, chatId: t.chat.id })
+    const answer = await orca.plugin.request('mv.openChat', { bot, chatId })
     note = answer.ok ? null : { tone: 'danger', text: answer.message }
   } catch (e) {
     note = { tone: 'danger', text: message(e) }
@@ -140,7 +155,6 @@ app.addEventListener('click', (ev) => {
   const chip = el.closest('[data-task]')
   const openChatEl = el.closest('[data-open-chat]')
   const url = el.closest('[data-url]')
-  const node = el.closest('[data-node]')
   const action = el.closest('[data-action]')?.getAttribute('data-action')
   const tabEl = el.closest('[data-tab]')
   if (url) return void openUrl(url.getAttribute('data-url')!)
@@ -149,14 +163,19 @@ app.addEventListener('click', (ev) => {
     if (t) void openChat(t)
     return
   }
+  const chatNode = el.closest('svg [data-chat]')
+  if (chatNode) return void openChatOf(chatNode.getAttribute('data-bot')!, chatNode.getAttribute('data-chat')!)
+  const prNode = el.closest('svg [data-pr]')
+  if (prNode) {
+    const t = task(prNode.getAttribute('data-pr')!)
+    const pr = t?.prs.find((p) => p.state === 'open' || p.state === 'draft') ?? t?.prs[0]
+    if (pr) void openUrl(pr.url)
+    return
+  }
   if (chip && chip.closest('svg')) {
     const t = task(chip.getAttribute('data-task')!)
     if (t) void openChat(t)
     return
-  }
-  if (node && node.getAttribute('data-node')!.startsWith('bot:')) {
-    const bot = node.getAttribute('data-node')!.slice(4)
-    return saveFilters({ ...filters, bot: filters.bot === bot ? '' : bot })
   }
   if (tabEl) {
     tab = tabEl.getAttribute('data-tab') === 'details' ? 'details' : 'diagram'
@@ -176,6 +195,11 @@ app.addEventListener('change', (ev) => {
 
 app.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Enter' && ev.key !== ' ') return
+  const chatNode = (ev.target as Element).closest('svg [data-chat]')
+  if (chatNode) {
+    ev.preventDefault()
+    return void openChatOf(chatNode.getAttribute('data-bot')!, chatNode.getAttribute('data-chat')!)
+  }
   const el = (ev.target as Element).closest('[data-task],[data-open-chat]')
   if (!el) return
   ev.preventDefault()
@@ -183,9 +207,9 @@ app.addEventListener('keydown', (ev) => {
   if (t) void openChat(t)
 })
 
-// The hover card: secondary detail, never the owner's question.
+// The hover card on a lane's header: secondary detail, never the owner's question.
 app.addEventListener('mouseover', (ev) => {
-  const chip = (ev.target as Element).closest('svg [data-task]')
+  const chip = (ev.target as Element).closest('svg .lane-head[data-task]')
   const t = chip ? task(chip.getAttribute('data-task')!) : undefined
   if (!t) return void (card.hidden = true)
   card.innerHTML = cardHtml(t, chipState(t))
@@ -245,6 +269,13 @@ async function start(): Promise<void> {
   render()
   // Ages and the "unanswered for" labels move with the clock: redraw, no data is fetched.
   setInterval(render, 30_000)
+  let lastWidth = app.clientWidth
+  new ResizeObserver(() => {
+    if (app.clientWidth !== lastWidth) {
+      lastWidth = app.clientWidth
+      render()
+    }
+  }).observe(app)
   void watch()
 }
 

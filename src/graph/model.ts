@@ -1,6 +1,11 @@
-// Snapshot -> the diagram: bot nodes in two columns, worker satellites, task chips on whoever
-// holds the task, and message edges. Pure (no DOM), so it runs in Node tests. README "Diagram".
-import type { FeedEntry, Snapshot, TaskRow } from '../protocol'
+// Snapshot -> the flow diagram, laid out in real pixels for the panel's width (no viewBox stretch).
+// One lane per task, newest activity first. A lane reads left to right: the bot's Home chat where
+// the task started -> the task's own chat -> the chats and workers it talked to (validators,
+// reviewers, its workers), in the order it first reached them -> PR -> review -> merged. Edges are
+// the task's real messages between those nodes. Nodes are coloured by their bot; the node where the
+// task waits now has a ring in its state colour. Pure (no DOM): text width comes from `measure`
+// (canvas in the panel, an estimate in tests).
+import type { FlowEnd, Snapshot, TaskRow } from '../protocol'
 
 export interface GraphFilters {
   bot: string
@@ -10,76 +15,96 @@ export interface GraphFilters {
 
 export const DEFAULT_GRAPH_FILTERS: GraphFilters = { bot: '', onlyBlocked: false, showClosed: false }
 
-/** you: waits for the owner; blocked: stuck on something other than its own wait note; running (in progress); waiting (waiting or planned); done. */
+/** you: waits for the owner; blocked: on a bot, a gate, CI or a review; running; waiting (its own wait note, or planned); done. */
 export type ChipState = 'you' | 'blocked' | 'running' | 'waiting' | 'done'
 
-export interface GraphNode {
-  id: string
-  kind: 'bot' | 'worker'
-  label: string
+/** Text width in px for a font size. */
+export type Measure = (text: string, px: number, bold: boolean) => number
+
+/** Close enough for the panel's sans font when no canvas is around (tests). */
+export const estimate: Measure = (text, px, bold) => text.length * px * (bold ? 0.62 : 0.56)
+
+export const SIZE = {
+  pad: 8,
+  head: 12,
+  headH: 20,
+  label: 10,
+  chatR: 9,
+  originR: 5,
+  workerR: 7,
+  dotR: 4,
+  stageSlot: 40,
+  minSlot: 66,
+  maxSlot: 150,
+  pillH: 18,
+  pillFont: 10,
+  laneGap: 14,
+  labelsH: 26
+}
+export const RECENT_MS = 3 * 60_000
+
+const ACTIVE_WORKER = new Set(['working', 'running', 'ready', 'starting', 'pending'])
+
+/** A slot in a lane: a chat, a worker, "+N", or a PR / review / merged stage. */
+export interface LaneNode {
+  key: string
+  kind: 'origin' | 'chat' | 'worker' | 'other' | 'more' | 'pr' | 'review' | 'merged'
   x: number
-  y: number
+  /** Circle radius; 0 for a pill. */
   r: number
-  /** The bot a worker belongs to. */
-  bot: string
-  side: 'left' | 'right'
-  /** No chip and no edge: drawn faint. */
-  quiet: boolean
+  /** Pill width and text, for an open PR or a stage under way. */
+  pill: { w: number; text: string } | null
+  /** Bot colour index into the palette (-1: none). */
+  color: number
+  /** For stages: done (green dot), todo (hollow dot), or under way. */
+  stage: 'done' | 'todo' | 'active' | null
+  /** The ring: where the task waits now, in its state colour. */
+  ring: ChipState | null
+  /** Two short lines under it, fitted to the slot. */
+  line1: string
+  line2: string
+  tip: string
+  /** Clicking a chat node opens it. */
+  chat: { id: string; bot: string } | null
 }
 
-export interface Chip {
-  taskId: string
-  node: string
-  label: string
-  state: ChipState
-  /** Only a handful of chips carry a label; the rest are dots. */
-  labeled: boolean
-  x: number
-  y: number
-  task: TaskRow
-}
-
-export interface Edge {
-  id: string
-  from: string
-  to: string
+export interface LaneEdge {
+  from: number
+  to: number
   count: number
   lastAt: number
-  /** A message in the last RECENT_MS: drawn moving. */
+  /** Direction of the newest message: true when it went from `from` to `to`. */
+  forward: boolean
   recent: boolean
-  /** The oldest unanswered question or handoff on this edge, or null: drawn dashed with its age. */
+  /** The oldest question or handoff on this pair still unanswered. */
   waitingSince: number | null
   path: string
-  mid: { x: number; y: number }
+  /** Where its wait label goes. */
+  labelAt: { x: number; y: number }
+}
+
+export interface Lane {
+  task: TaskRow
+  state: ChipState
+  top: number
+  height: number
+  cy: number
+  head: { key: string; title: string; titleX: number; age: string; lastAt: number }
+  nodes: LaneNode[]
+  edges: LaneEdge[]
 }
 
 export interface Graph {
   width: number
   height: number
-  nodes: GraphNode[]
-  chips: Chip[]
-  /** Chips that did not fit under their node, by node id. */
-  overflow: Record<string, number>
-  edges: Edge[]
+  lanes: Lane[]
+  /** Bots drawn, as [name, colour index], for the legend. */
+  bots: [string, number][]
+  idle: string[]
   needsYou: number
   blocked: number
+  open: number
 }
-
-export const WIDTH = 340
-export const LEFT_X = 78
-export const RIGHT_X = 262
-export const ROW_H = 118
-export const TOP = 46
-export const BOT_R = 20
-export const WORKER_R = 8
-export const MAX_LABELS = 6
-export const CHIPS_PER_NODE = 6
-export const RECENT_MS = 3 * 60_000
-/** Edges only for messages this recent. */
-export const EDGE_WINDOW_MS = 6 * 60 * 60_000
-export const MAX_WORKERS = 4
-
-const ACTIVE_WORKER = new Set(['working', 'running', 'ready', 'starting', 'pending'])
 
 export function chipState(t: TaskRow): ChipState {
   if (!t.open) return 'done'
@@ -90,194 +115,328 @@ export function chipState(t: TaskRow): ChipState {
   return 'waiting'
 }
 
-const STATE_RANK: Record<ChipState, number> = { you: 0, blocked: 1, running: 2, waiting: 3, done: 4 }
+/** Bots a task involves: its own, the ones it asked, the ones its messages reached. */
+export function botsOf(t: TaskRow): Set<string> {
+  const out = new Set([t.bot, ...t.validations.map((v) => v.bot)])
+  for (const m of t.flow) for (const e of [m.from, m.to]) if (e.bot) out.add(e.bot)
+  return out
+}
 
-/** Tasks the filters keep: open (or closed too), of the bot or validated by it, only blocked. */
+/** Tasks the filters keep: open (or closed too), involving the bot, only blocked. */
 export function filterTasks(s: Snapshot, f: GraphFilters): TaskRow[] {
   return s.tasks.filter(
     (t) =>
       (t.open || f.showClosed) &&
-      (!f.bot || t.bot === f.bot || t.validations.some((v) => v.bot === f.bot)) &&
-      (!f.onlyBlocked || t.blocked.length > 0)
+      (!f.bot || botsOf(t).has(f.bot)) &&
+      (!f.onlyBlocked || chipState(t) === 'you' || chipState(t) === 'blocked')
   )
 }
 
-export const botId = (name: string) => `bot:${name}`
-export const workerId = (ref: string) => `worker:${ref}`
-
-/** Short chip text: the Linear key, else the first words of the title. */
-export function chipLabel(t: TaskRow): string {
-  if (t.linearKey) return t.linearKey
-  const words = t.title.replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean)
-  const short = words.slice(0, 2).join(' ')
-  return short.length > 10 ? `${short.slice(0, 9)}…` : short || `#${t.number}`
-}
-
-/**
- * Where a task sits: on the validator it waits for (oldest pending validation), else on a running
- * worker of it, else on its own bot.
- */
-export function holderOf(t: TaskRow, workerNodes: Set<string>, botNodes: Set<string>): string {
-  if (t.open) {
-    const pending = t.validations.filter((v) => v.answeredAt === null).sort((a, b) => a.askedAt - b.askedAt)[0]
-    if (pending && botNodes.has(botId(pending.bot))) return botId(pending.bot)
-    const worker = t.workers.find((w) => ACTIVE_WORKER.has(w.state) && workerNodes.has(workerId(w.ref)))
-    if (worker) return workerId(worker.ref)
+/** Whole words up to `max` characters; a single longer word is cut with an ellipsis. */
+export function shortWords(text: string, max: number): string {
+  const words = text.split(/\s+/).filter(Boolean)
+  let out = ''
+  for (const w of words) {
+    const next = out ? `${out} ${w}` : w
+    if (next.length > max) break
+    out = next
   }
-  return botId(t.bot)
+  if (out) return out.replace(/[,:;(\-–]+$/, '')
+  return words[0] ? `${words[0].slice(0, max - 1)}…` : ''
 }
 
-/**
- * Columns: a bot is on the right when other bots' tasks ask it to validate more often than it
- * owns open tasks (validators and reviewers); everyone else (the product owner, helpers) on the left.
- */
-export function sides(s: Snapshot): Map<string, 'left' | 'right'> {
-  const asked = new Map<string, number>()
-  for (const t of s.tasks) for (const v of t.validations) if (v.bot !== t.bot) asked.set(v.bot, (asked.get(v.bot) ?? 0) + 1)
-  for (const e of s.feed) if (e.toBot && e.fromBot && e.toBot !== e.fromBot && e.type === 'question') asked.set(e.toBot, (asked.get(e.toBot) ?? 0) + 1)
-  const out = new Map<string, 'left' | 'right'>()
-  for (const b of s.bots) out.set(b.name, (asked.get(b.name) ?? 0) > b.open ? 'right' : 'left')
-  return out
+/** Shortens `text` (whole words first, then characters) until it fits `width`. */
+export function fit(text: string, width: number, px: number, bold: boolean, measure: Measure): string {
+  if (measure(text, px, bold) <= width) return text
+  for (let max = text.length - 1; max > 1; max--) {
+    const s = shortWords(text, max)
+    const candidate = s.endsWith('…') ? s : `${s}…`
+    if (measure(candidate, px, bold) <= width) return candidate
+  }
+  return ''
 }
 
-export function buildGraph(s: Snapshot, f: GraphFilters, now: number): Graph {
-  const tasks = filterTasks(s, f)
-  const side = sides(s)
-  const left = s.bots.filter((b) => side.get(b.name) === 'left').sort((a, b) => b.open - a.open || a.name.localeCompare(b.name))
-  const right = s.bots.filter((b) => side.get(b.name) === 'right').sort((a, b) => a.name.localeCompare(b.name))
-  const nodes: GraphNode[] = []
-  const place = (list: typeof left, x: number, where: 'left' | 'right') =>
-    list.forEach((b, i) =>
-      nodes.push({ id: botId(b.name), kind: 'bot', label: b.name, x, y: TOP + i * ROW_H, r: BOT_R, bot: b.name, side: where, quiet: false })
-    )
-  place(left, LEFT_X, 'left')
-  place(right, RIGHT_X, 'right')
-  const botNodes = new Set(nodes.map((n) => n.id))
+/** A bot's name without the words many bots share ("MR Code QA" -> "Code QA") when space is short. */
+const shortBot = (bot: string) => bot.replace(/^MR\s+/, '').replace(/\s+bot$/i, '')
 
-  // Running workers of the shown tasks orbit their bot, toward the middle.
-  const workersByBot = new Map<string, { ref: string; title: string }[]>()
-  for (const t of tasks) {
-    if (!t.open) continue
-    for (const w of t.workers) {
-      if (!ACTIVE_WORKER.has(w.state)) continue
-      const list = workersByBot.get(t.bot) ?? []
-      if (!list.some((x) => x.ref === w.ref)) list.push({ ref: w.ref, title: w.title })
-      workersByBot.set(t.bot, list)
+export const lastActivity = (t: TaskRow) => Math.max(t.updatedAt, t.flow.length ? t.flow[t.flow.length - 1].at : 0)
+
+const ownKey = (t: TaskRow) => (t.chat ? `chat:${t.chat.id}` : 'chat:')
+
+/** The node a task waits on now: the owner (its chat), a pending ask's target, CI, a review, a running worker, else its chat. */
+export function waitsOn(t: TaskRow): string {
+  const own = ownKey(t)
+  if (!t.open) return 'merged'
+  if (t.status === 'needs_you') return own
+  const busy = (key: string) => t.workers.some((w) => `worker:${w.ref}` === key && ACTIVE_WORKER.has(w.state))
+  const pending = t.flow
+    .filter((m) => m.answeredAt === null && m.to.key !== own && m.to.kind !== 'other' && (m.to.kind !== 'worker' || busy(m.to.key)))
+    .sort((a, b) => a.at - b.at)[0]
+  if (pending) return pending.to.key
+  const step = (k: string) => t.steps.find((s) => s.key === k)?.state
+  if (step('checks') === 'blocked' || step('checks') === 'active') return 'pr'
+  if (step('review') === 'blocked' || step('review') === 'active') return 'review'
+  const worker = t.workers.find((w) => ACTIVE_WORKER.has(w.state))
+  if (worker) return `worker:${worker.ref}`
+  return own
+}
+
+/** Ring colour at the waiting node: red needs the owner, amber on a bot or CI, blue running, green done. */
+function ringState(t: TaskRow, at: string): ChipState {
+  const s = chipState(t)
+  if (s === 'you' || s === 'done') return s
+  if (at.startsWith('worker:')) return 'running'
+  if (at !== ownKey(t)) return 'blocked'
+  return s
+}
+
+const CHECK_MARK: Record<string, string> = { success: '✓', failure: '✗', pending: '…', neutral: '✓' }
+
+function prPill(t: TaskRow): string | null {
+  const live = t.prs.filter((p) => p.state === 'open' || p.state === 'draft')
+  const pr = live[0] ?? t.prs.find((p) => p.state === 'merged') ?? null
+  if (!pr) return null
+  const mark = pr.checks ? ` ${CHECK_MARK[pr.checks] ?? ''}` : ''
+  return `#${pr.number}${mark}${live.length > 1 ? ` +${live.length - 1}` : ''}`
+}
+
+function prTip(t: TaskRow): string {
+  if (!t.prs.length) return 'No PR yet'
+  return t.prs
+    .map((p) => `PR #${p.number} ${p.state}${p.checks ? `, checks ${p.checks}` : ''}${p.review ? `, ${p.review.toLowerCase().replace(/_/g, ' ')}` : ''}`)
+    .join('\n')
+}
+
+interface Slot {
+  key: string
+  kind: LaneNode['kind']
+  end: FlowEnd | null
+}
+
+/** Lays out one task's lane at `top`. */
+export function layoutLane(t: TaskRow, top: number, width: number, now: number, colorOf: (bot: string | null) => number, measure: Measure): Lane {
+  const own = ownKey(t)
+  const at = waitsOn(t)
+  const state = chipState(t)
+
+  // Chat and worker slots, in first-contact order after the origin and the task's chat.
+  const ends = new Map<string, FlowEnd>()
+  for (const m of t.flow) for (const e of [m.from, m.to]) if (!ends.has(e.key)) ends.set(e.key, e)
+  const originKey = t.origin ? `chat:${t.origin.id}` : null
+  const people: Slot[] = []
+  if (originKey) people.push({ key: originKey, kind: 'origin', end: ends.get(originKey) ?? null })
+  people.push({ key: own, kind: 'chat', end: ends.get(own) ?? null })
+  for (const [key, e] of ends) {
+    if (key === own || key === originKey) continue
+    // Orca's own item updates are not part of the flow.
+    if (e.kind === 'other' && !e.bot) continue
+    people.push({ key, kind: e.kind === 'worker' ? 'worker' : e.kind === 'other' ? 'other' : 'chat', end: e })
+  }
+  // Running workers of the task with no message yet still show.
+  for (const w of t.workers) {
+    const key = `worker:${w.ref}`
+    if (ACTIVE_WORKER.has(w.state) && !people.some((p) => p.key === key)) {
+      people.push({ key, kind: 'worker', end: { key, kind: 'worker', bot: t.bot, label: w.title, chatId: null, home: false } })
     }
   }
-  for (const [bot, list] of workersByBot) {
-    const owner = nodes.find((n) => n.id === botId(bot))
-    if (!owner) continue
-    const dir = owner.side === 'left' ? 1 : -1
-    list.slice(0, MAX_WORKERS).forEach((w, i) => {
-      const n = Math.min(list.length, MAX_WORKERS)
-      nodes.push({
-        id: workerId(w.ref),
-        kind: 'worker',
-        label: w.title,
-        x: owner.x + dir * 50,
-        y: owner.y - 18 + (n === 1 ? 0 : (i * 36) / (n - 1)) - (n > 1 ? 0 : 0),
-        r: WORKER_R,
-        bot,
-        side: owner.side,
-        quiet: false
-      })
+
+  // Stages: PR (a pill while open), review (a pill while under way), merged; the rest are small dots.
+  const step = (k: string) => t.steps.find((s) => s.key === k)?.state ?? 'todo'
+  const merged = step('merged') === 'done'
+  const pill = prPill(t)
+  const prActive = pill !== null && !merged
+  const reviewActive = step('review') === 'active' || step('review') === 'blocked'
+  const pillW = (text: string) => Math.ceil(measure(text, SIZE.pillFont, true)) + 14
+  const stages: { kind: 'pr' | 'review' | 'merged'; pill: string | null; stage: 'done' | 'todo' | 'active'; tip: string; label: string }[] = [
+    { kind: 'pr', pill: prActive ? pill : null, stage: prActive ? 'active' : step('pr') === 'done' || merged ? 'done' : 'todo', tip: prTip(t), label: 'PR' },
+    {
+      kind: 'review',
+      pill: reviewActive ? (step('review') === 'blocked' ? 'changes' : 'review') : null,
+      stage: reviewActive ? 'active' : step('review') === 'done' ? 'done' : 'todo',
+      tip: `Review: ${t.steps.find((s) => s.key === 'review')?.detail || step('review')}`,
+      label: 'review'
+    },
+    { kind: 'merged', pill: null, stage: merged ? 'done' : 'todo', tip: merged ? 'Merged' : 'Not merged', label: 'merged' }
+  ]
+  const stageW = stages.map((s) => (s.pill ? Math.max(SIZE.stageSlot, pillW(s.pill) + 8) : SIZE.stageSlot))
+  const inner = width - SIZE.pad * 2
+  const room = inner - stageW.reduce((a, b) => a + b, 0)
+
+  // As many chat slots as fit; the rest fold into "+N", and their edges go to it.
+  const fits = Math.max(2, Math.floor((room - (people[0]?.kind === 'origin' ? SIZE.stageSlot - SIZE.minSlot : 0)) / SIZE.minSlot))
+  let shown = people
+  let hidden: Slot[] = []
+  if (people.length > fits) {
+    shown = people.slice(0, fits - 1)
+    hidden = people.slice(fits - 1)
+  }
+  // The Home chat where it started is a finished step: a small dot in a narrow slot.
+  const narrow = shown[0]?.kind === 'origin' ? SIZE.stageSlot : 0
+  const n = shown.length - (narrow ? 1 : 0) + (hidden.length ? 1 : 0)
+  const slot = Math.min(SIZE.maxSlot, Math.max(SIZE.minSlot, (room - narrow) / n))
+
+  const nodes: LaneNode[] = []
+  let x = SIZE.pad
+  for (const p of shown) {
+    const e = p.end
+    const isOwn = p.key === own
+    // A worker no item links is still this task's: its bot's.
+    const bot = e?.bot ?? (isOwn || p.kind === 'origin' || p.kind === 'worker' ? t.bot : null)
+    const workerLabel = e?.label && e.label !== 'worker' ? `worker: ${e.label}` : 'worker'
+    const label2 = p.kind === 'origin' ? 'Home' : isOwn ? (t.chat?.home ? 'Home' : 'task chat') : p.kind === 'worker' ? workerLabel : e?.label ?? ''
+    const chatId = p.kind === 'origin' ? t.origin!.id : isOwn ? t.chat?.id ?? null : e?.chatId ?? null
+    const name = bot ?? e?.label ?? 'unknown'
+    const w = p.kind === 'origin' ? narrow : slot
+    const textW = w - 6
+    nodes.push({
+      key: p.key,
+      kind: p.kind,
+      x: x + w / 2,
+      r: p.kind === 'origin' ? SIZE.originR : p.kind === 'worker' || p.kind === 'other' ? SIZE.workerR : SIZE.chatR,
+      pill: null,
+      color: colorOf(bot),
+      stage: null,
+      ring: p.key === at ? ringState(t, at) : null,
+      line1: p.kind === 'origin' ? '' : measure(name, SIZE.label, true) <= textW ? name : fit(shortBot(name), textW, SIZE.label, true, measure),
+      line2: fit(label2, textW, SIZE.label, false, measure),
+      tip: p.kind === 'origin' ? `Started in ${name} · Home${chatId ? '\nClick to open this chat' : ''}` : `${name} · ${label2}${chatId && bot ? '\nClick to open this chat' : ''}`,
+      chat: chatId && bot ? { id: chatId, bot } : null
     })
+    x += w
   }
-  const workerNodes = new Set(nodes.filter((n) => n.kind === 'worker').map((n) => n.id))
+  if (hidden.length) {
+    nodes.push({
+      key: 'more',
+      kind: 'more',
+      x: x + slot / 2,
+      r: SIZE.chatR,
+      pill: null,
+      color: -1,
+      stage: null,
+      ring: hidden.some((p) => p.key === at) ? ringState(t, at) : null,
+      line1: `+${hidden.length}`,
+      line2: fit([...new Set(hidden.map((p) => shortBot(p.end?.bot ?? p.end?.label ?? '')))].join(', '), slot - 6, SIZE.label, false, measure),
+      tip: hidden.map((p) => `${p.end?.bot ?? ''} · ${p.end?.label ?? ''}`).join('\n'),
+      chat: null
+    })
+    x += slot
+  }
+  stages.forEach((s, i) => {
+    const w = stageW[i]
+    nodes.push({
+      key: s.kind,
+      kind: s.kind,
+      x: x + w / 2,
+      r: s.pill ? 0 : SIZE.dotR,
+      pill: s.pill ? { w: pillW(s.pill), text: s.pill } : null,
+      color: -1,
+      stage: s.stage,
+      ring: at === s.kind ? (state === 'done' ? 'done' : 'blocked') : null,
+      line1: s.pill ? '' : s.label,
+      line2: '',
+      tip: s.tip,
+      chat: null
+    })
+    x += w
+  })
 
-  // Chips: most urgent first; the first MAX_LABELS carry a label.
-  const ordered = [...tasks].sort((a, b) => STATE_RANK[chipState(a)] - STATE_RANK[chipState(b)] || b.updatedAt - a.updatedAt)
-  const perNode = new Map<string, number>()
-  const overflow: Record<string, number> = {}
-  const chips: Chip[] = []
-  let labels = 0
-  for (const t of ordered) {
-    const node = holderOf(t, workerNodes, botNodes)
-    const at = nodes.find((n) => n.id === node)
-    if (!at) continue
-    const i = perNode.get(node) ?? 0
-    perNode.set(node, i + 1)
-    const limit = at.kind === 'worker' ? 2 : CHIPS_PER_NODE
-    if (i >= limit) {
-      overflow[node] = (overflow[node] ?? 0) + 1
-      continue
+  // Edges: one per pair of nodes, from the task's messages.
+  const moreIndex = nodes.findIndex((nd) => nd.kind === 'more')
+  const indexOf = (key: string) => {
+    const i = nodes.findIndex((nd) => nd.key === key)
+    return i >= 0 ? i : hidden.some((p) => p.key === key) ? moreIndex : -1
+  }
+  const pairs = new Map<string, { a: number; b: number; count: number; lastAt: number; forward: boolean; waitingSince: number | null }>()
+  for (const m of t.flow) {
+    const i = indexOf(m.from.key)
+    const j = indexOf(m.to.key)
+    if (i < 0 || j < 0 || i === j) continue
+    const a = Math.min(i, j)
+    const b = Math.max(i, j)
+    const p = pairs.get(`${a}-${b}`) ?? { a, b, count: 0, lastAt: 0, forward: true, waitingSince: null }
+    p.count++
+    if (m.at >= p.lastAt) {
+      p.lastAt = m.at
+      p.forward = i < j
     }
-    const labeled = labels < MAX_LABELS
-    if (labeled) labels++
-    const pos =
-      at.kind === 'worker'
-        ? { x: at.x + (at.side === 'left' ? 1 : -1) * (14 + i * 10), y: at.y }
-        : { x: at.x - 44 + (i % 3) * 44, y: at.y + BOT_R + 26 + Math.floor(i / 3) * 20 }
-    chips.push({ taskId: t.id, node, label: chipLabel(t), state: chipState(t), labeled, ...pos, task: t })
+    if (m.answeredAt === null && t.open) p.waitingSince = p.waitingSince === null ? m.at : Math.min(p.waitingSince, m.at)
+    pairs.set(`${a}-${b}`, p)
   }
+  const list = [...pairs.values()].sort((p, q) => q.b - q.a - (p.b - p.a))
+  const arcH = (span: number) => 10 + 8 * Math.min(3, span - 1)
+  const tallest = list.filter((p) => p.b - p.a > 1).reduce((h, p) => Math.max(h, arcH(p.b - p.a)), 0)
+  const waitLabel = list.some((p) => p.waitingSince !== null)
+  const arcSpace = Math.max(6, Math.ceil(tallest * 0.75) + (waitLabel ? 14 : 4))
+  const cy = top + SIZE.headH + arcSpace + SIZE.chatR
+  const side = (nd: LaneNode, toward: 1 | -1) => nd.x + toward * ((nd.pill ? nd.pill.w / 2 : nd.r) + 3)
+  const topOf = (nd: LaneNode) => cy - (nd.pill ? SIZE.pillH / 2 : nd.r) - 1
 
-  const edges = buildEdges(s.feed, nodes, now)
-  const busy = new Set([...chips.map((c) => c.node), ...edges.flatMap((e) => [e.from, e.to])])
-  for (const n of nodes) n.quiet = !busy.has(n.id) && !(f.bot && n.bot === f.bot)
+  const edges: LaneEdge[] = list.map((p) => {
+    const A = nodes[p.a]
+    const B = nodes[p.b]
+    let path: string
+    let labelAt: { x: number; y: number }
+    if (p.b - p.a === 1) {
+      const x1 = side(A, 1)
+      const x2 = side(B, -1)
+      path = `M${rd(x1)} ${rd(cy)} L${rd(x2)} ${rd(cy)}`
+      labelAt = { x: rd((x1 + x2) / 2), y: rd(cy - 5) }
+    } else {
+      const h = arcH(p.b - p.a)
+      const ya = topOf(A)
+      const yb = topOf(B)
+      path = `M${rd(A.x)} ${rd(ya)} C${rd(A.x)} ${rd(ya - h)} ${rd(B.x)} ${rd(yb - h)} ${rd(B.x)} ${rd(yb)}`
+      labelAt = { x: rd((A.x + B.x) / 2), y: rd(Math.min(ya, yb) - h * 0.75 - 4) }
+    }
+    return { from: p.a, to: p.b, count: p.count, lastAt: p.lastAt, forward: p.forward, recent: now - p.lastAt <= RECENT_MS, waitingSince: p.waitingSince, path, labelAt }
+  })
 
-  const rows = Math.max(left.length, right.length, 1)
-  const open = s.tasks.filter((t) => t.open)
+  const key = t.linearKey ?? `#${t.number}`
+  const lastAt = lastActivity(t)
+  const age = ago(now - lastAt)
+  const titleX = SIZE.pad + 14 + measure(key, SIZE.head, true) + 6
+  const titleRoom = width - SIZE.pad - measure(age, SIZE.label, false) - 10 - titleX
   return {
-    width: WIDTH,
-    height: TOP + (rows - 1) * ROW_H + 90,
-    nodes,
-    chips,
-    overflow,
-    edges,
-    needsYou: open.filter((t) => t.status === 'needs_you').length,
-    blocked: open.filter((t) => t.blocked.length > 0).length
+    task: t,
+    state,
+    top,
+    height: SIZE.headH + arcSpace + SIZE.chatR * 2 + SIZE.labelsH,
+    cy,
+    head: { key, title: fit(t.title, titleRoom, SIZE.head, false, measure), titleX: rd(titleX), age, lastAt },
+    nodes: nodes.map((nd) => ({ ...nd, x: rd(nd.x) })),
+    edges
   }
 }
 
-/** The node a feed end lands on: its worker when drawn, else its bot. */
-function endNode(bot: string | null, worker: string | null, ids: Set<string>): string | null {
-  if (worker && ids.has(workerId(worker))) return workerId(worker)
-  if (bot && ids.has(botId(bot))) return botId(bot)
-  return null
+export function buildGraph(s: Snapshot, f: GraphFilters, now: number, width: number, measure: Measure = estimate): Graph {
+  const tasks = filterTasks(s, f).sort((a, b) => lastActivity(b) - lastActivity(a))
+  // Colours follow the bot list, so a bot keeps its colour between redraws.
+  const names = s.bots.map((b) => b.name)
+  const colorOf = (bot: string | null) => (bot === null ? -1 : names.indexOf(bot))
+  const lanes: Lane[] = []
+  let y = SIZE.pad
+  for (const t of tasks) {
+    const lane = layoutLane(t, y, width, now, colorOf, measure)
+    lanes.push(lane)
+    y += lane.height + SIZE.laneGap
+  }
+  const involved = new Set(s.tasks.filter((t) => t.open).flatMap((t) => [...botsOf(t)]))
+  const idle = names.filter((b) => !involved.has(b) && (!f.bot || f.bot === b))
+  const drawn = new Set(lanes.flatMap((l) => l.nodes.map((n) => n.color)))
+  const open = s.tasks.filter((t) => t.open && (!f.bot || botsOf(t).has(f.bot)))
+  return {
+    width,
+    height: Math.max(y - SIZE.laneGap + SIZE.pad, SIZE.pad * 2),
+    lanes,
+    bots: names.map((b, i) => [b, i] as [string, number]).filter(([, i]) => drawn.has(i)),
+    idle,
+    needsYou: open.filter((t) => chipState(t) === 'you').length,
+    blocked: open.filter((t) => chipState(t) === 'blocked').length,
+    open: open.length
+  }
 }
 
-export function buildEdges(feed: FeedEntry[], nodes: GraphNode[], now: number): Edge[] {
-  const ids = new Set(nodes.map((n) => n.id))
-  const byId = new Map(nodes.map((n) => [n.id, n]))
-  const edges = new Map<string, Edge>()
-  for (const e of feed) {
-    if (now - e.at > EDGE_WINDOW_MS) continue
-    const from = endNode(e.fromBot, e.fromWorker, ids)
-    const to = endNode(e.toBot, e.toWorker, ids)
-    if (!from || !to || from === to) continue
-    const [a, b] = [from, to].sort()
-    const id = `${a}|${b}`
-    const edge = edges.get(id) ?? { id, from, to, count: 0, lastAt: 0, recent: false, waitingSince: null, path: '', mid: { x: 0, y: 0 } }
-    edge.count++
-    if (e.at > edge.lastAt) {
-      edge.lastAt = e.at
-      edge.from = from
-      edge.to = to
-    }
-    if (e.answered === false && (edge.waitingSince === null || e.at < edge.waitingSince)) edge.waitingSince = e.at
-    edges.set(id, edge)
-  }
-  for (const edge of edges.values()) {
-    edge.recent = now - edge.lastAt <= RECENT_MS
-    const p = byId.get(edge.from)!
-    const q = byId.get(edge.to)!
-    // A gentle curve, bowed away from the middle line so parallel edges do not overlap.
-    const mx = (p.x + q.x) / 2
-    const my = (p.y + q.y) / 2
-    const dx = q.x - p.x
-    const dy = q.y - p.y
-    const len = Math.hypot(dx, dy) || 1
-    const bow = Math.min(28, len / 5)
-    const cx = mx - (dy / len) * bow
-    const cy = my + (dx / len) * bow
-    edge.path = `M${r(p.x)},${r(p.y)} Q${r(cx)},${r(cy)} ${r(q.x)},${r(q.y)}`
-    edge.mid = { x: r((mx + cx) / 2), y: r((my + cy) / 2) }
-  }
-  return [...edges.values()].sort((a, b) => a.lastAt - b.lastAt)
-}
-
-const r = (n: number) => Math.round(n * 10) / 10
+const rd = (n: number) => Math.round(n * 10) / 10
 
 export function ago(ms: number): string {
   const m = Math.max(0, Math.round(ms / 60_000))

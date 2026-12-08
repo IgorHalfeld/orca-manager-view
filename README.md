@@ -2,8 +2,30 @@
 
 A live diagram of everything your Orca bots are doing. A product-owner bot hands tasks to its chats; those chats ask other bots to check business rules, code and schema, then open PRs. With many tasks at once there are too many chats to follow. This panel shows them all in one place.
 
-- **Diagram** (default). Bots are circles: the product owner on the left, validators and reviewers on the right. Running workers are small dashed circles next to the bot that started them. Each task is a chip on whoever holds it now, labeled with its Linear key (or a short title). Its colour shows its state: **needs you** (red, with a dot), **blocked**, **running**, **waiting**, and **done** (only with "closed" on). Lines are messages between bots and workers in the last 6 hours. A line with a message in the last 3 minutes has a moving dot. A dashed line has an unanswered question, labeled with how long it has waited.
-- **Click a chip** to open its chat (`orca bot chats open <chat> --bot <bot> --focus`), or the bot's Home chat when the item names none. Hover a chip for a small card: key, title, step tracker and what blocks it. **Click a bot** to filter to it.
+- **Diagram** (default): the flow of each task between chats. Each open task gets one lane, newest activity first. The header shows its Linear key (or #number), a short title and how long ago it last moved. Read left to right, a lane shows:
+  - the bot's Home chat where the task started (a small dot);
+  - the task's own chat;
+  - the chats and workers it reached, in first-contact order (validators for biz rules, code and schema; reviewers; its workers);
+  - its PR, as a pill with the number and checks (✓ ✗ …);
+  - review;
+  - merged.
+
+  Each chat is a circle in its bot's colour; a worker is a smaller dashed circle. Finished or unreached steps collapse to small dots, so a lane stays one row. When a narrow panel has no room for every chat, the extra ones fold into a "+N" node.
+- **Edges** are the task's real messages (orchestration mail matched to it; a Run's coordinator counts as the task's own chat):
+  - neighbours are joined by a straight line, and a pair further apart by an arc above the row;
+  - the arrow points the way the newest message went;
+  - a line whose last message came in the past 3 minutes has a moving dot;
+  - a dashed amber line has a question or handoff still unanswered, labelled with its wait time.
+
+  A task with no messages is still a short lane.
+- **The ring** marks the node where the task waits now:
+  - red: it needs you (on its own chat);
+  - amber: waiting on a bot (that bot's chat), on CI (the PR), or on a review;
+  - blue: a worker is running it;
+  - gray: waiting on its own wait note;
+  - green: done (only with "closed" on).
+- **Clicks.** Click a chat node to open that chat (`orca bot chats open <chat> --bot <bot> --focus`), the PR pill to open the PR, or a lane's header to open the task's chat. Hover a header for a small card with the steps and what blocks it. Bots with no open task sit in one line under the legend.
+- Everything is laid out in real pixels for the panel's width: 12px headers, 10px labels, nothing stretched.
 - **Details** tab: one compact row per task, with its step tracker and Chat, PR and Linear buttons.
 - At the top: how many tasks need you, how many are blocked, the bot filter, "only blocked" and "closed".
 
@@ -60,12 +82,12 @@ The rules live in `src/domain/flow.ts` and are tested in `src/domain/domain.test
 
 A question is **answered** by the first reply in its thread. A handoff to a worker is answered by the next message that worker sends.
 
-**Where a chip sits:** on the validator whose answer it waits for (the oldest pending request), else on a running worker of its task, else on its own bot. **Columns:** a bot goes on the right when other bots ask it to validate more often than it owns open tasks.
+**Where the ring goes:** on its own chat when it needs you. Otherwise, in order: the target of its oldest unanswered question or handoff (a handoff to a worker counts only while that worker runs), the PR when checks fail or are pending, review when one is required or changes were requested, a running worker, and finally its own chat.
 
 ## Derived vs guessed
 
 - **Read straight from the CLI:** bots, items and their status, chats, PR state, checks and review (Orca's link cache and `gh`), item comments, mail, threads and the worker-terminal map.
-- **Derived, with the rules above:** steps, blocked reasons, which task a message belongs to, validator kinds, the Linear key and link, chip placement.
+- **Derived, with the rules above:** steps, blocked reasons, which task a message belongs to, validator kinds, the Linear key and link, where the ring goes, the order of a lane's nodes.
 - **Guessed:**
   - The shape of a **gate**: no gate existed to look at, so `status`, `question` and `created_at` are read defensively.
   - The shape of an item's **`wait`** field: it was always null, so it is read as a string or as `{note|reason|text}`.

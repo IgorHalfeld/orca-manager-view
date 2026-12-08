@@ -1,90 +1,132 @@
-// The diagram's layout rules (src/graph/model.ts) and what it draws (render.ts), on the fixture world.
+// The flow diagram's layout rules (src/graph/model.ts) and what it draws (render.ts), on the fixture world.
 import { assert, test } from 'orca/testing'
 import { buildSnapshot } from '../domain/snapshot'
-import type { Snapshot } from '../protocol'
-import { CHAD, inputsOf, NOW, PO, world } from '../test/fixtures'
-import { buildGraph, chipLabel, DEFAULT_GRAPH_FILTERS, MAX_LABELS, sides } from './model'
-import { detailsHtml, renderSvg } from './render'
+import type { Snapshot, TaskRow } from '../protocol'
+import { CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
+import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, fit, type Lane } from './model'
+import { detailsHtml, legendHtml, renderSvg } from './render'
 
 const MIN = 60_000
 const snap = (includeClosed = false): Snapshot => buildSnapshot(inputsOf(world()), { now: NOW, includeClosed, staleMs: 20 * MIN })
-const graph = (f = DEFAULT_GRAPH_FILTERS, s = snap(true)) => buildGraph(s, f, NOW)
+const graph = (f = DEFAULT_GRAPH_FILTERS, s = snap(true), width = 420) => buildGraph(s, f, NOW, width, estimate)
+const lane = (g: ReturnType<typeof graph>, id: string): Lane => g.lanes.find((l) => l.task.id === id)!
 
-test('the product owner is on the left, validators and reviewers on the right', () => {
-  const side = sides(snap())
-  assert.equal(side.get(PO), 'left')
-  for (const bot of ['MR QA', 'MR Code QA', 'MR Data QA']) assert.equal(side.get(bot), 'right', bot)
-  // Chad owns an open task but is asked more often than that: right.
-  assert.equal(side.get(CHAD), 'right')
-})
-
-test('chips sit on whoever holds the task', () => {
+test('one lane per open task, newest activity first', () => {
   const g = graph()
-  const at = (id: string) => g.chips.find((c) => c.taskId === id)?.node
-  // Waiting on Code QA's answer: on Code QA.
-  assert.equal(at(`${PO}#241`), 'bot:MR Code QA')
-  // Waiting on Data QA: on Data QA.
-  assert.equal(at(`${PO}#242`), 'bot:MR Data QA')
-  // Its worker finished and nothing is pending: back on its bot.
-  assert.equal(at(`${PO}#240`), `bot:${PO}`)
-  assert.equal(g.chips.find((c) => c.taskId === `${PO}#240`)?.state, 'you')
-  assert.equal(g.chips.find((c) => c.taskId === `${PO}#241`)?.state, 'blocked')
-  assert.equal(g.chips.find((c) => c.taskId === `${PO}#242`)?.state, 'running')
-  assert.equal(g.chips.find((c) => c.taskId === `${PO}#243`)?.state, 'waiting')
-  assert.equal(g.needsYou, 1)
-  // The running worker of 241 is a satellite of its bot.
-  assert.ok(g.nodes.some((n) => n.id === 'worker:ctx_queue' && n.kind === 'worker' && n.bot === PO))
+  assert.equal(g.lanes.length, 6)
+  const at = g.lanes.map((l) => l.head.lastAt)
+  assert.deepEqual(at, [...at].sort((a, b) => b - a))
+  assert.equal(g.lanes[0].task.id, `${PO}#242`)
+  // Lanes stack without overlapping.
+  for (let i = 1; i < g.lanes.length; i++) assert.ok(g.lanes[i].top >= g.lanes[i - 1].top + g.lanes[i - 1].height)
 })
 
-test('closed tasks are hidden unless asked for; filters narrow the chips', () => {
-  assert.ok(!graph().chips.some((c) => c.state === 'done'))
-  assert.ok(graph({ ...DEFAULT_GRAPH_FILTERS, showClosed: true }).chips.some((c) => c.taskId === `${PO}#200` && c.state === 'done'))
+test('a lane reads Home -> task chat -> the chats it asked -> PR -> review -> merged', () => {
+  const l = lane(graph(DEFAULT_GRAPH_FILTERS, snap(), 900), `${PO}#241`)
   assert.deepEqual(
-    graph({ ...DEFAULT_GRAPH_FILTERS, onlyBlocked: true }).chips.map((c) => c.taskId).sort(),
-    [`${CHAD}#300`, `${PO}#240`, `${PO}#241`, `${PO}#243`]
+    l.nodes.map((n) => n.kind),
+    ['origin', 'chat', 'worker', 'chat', 'chat', 'pr', 'review', 'merged']
   )
-  assert.deepEqual(
-    graph({ ...DEFAULT_GRAPH_FILTERS, bot: 'MR Data QA' }).chips.map((c) => c.taskId),
-    [`${PO}#242`]
-  )
+  assert.equal(l.nodes[0].chat?.id, CHATS.poHome)
+  assert.equal(l.nodes[1].chat?.id, CHATS.queue)
+  assert.deepEqual(l.nodes.slice(3, 5).map((n) => n.chat?.id), [CHATS.bizHome, CHATS.codeHome])
+  // Nodes are coloured by their bot: the origin and task chat share the product owner's colour.
+  assert.equal(l.nodes[0].color, l.nodes[1].color)
+  assert.notEqual(l.nodes[1].color, l.nodes[4].color)
+  // x grows left to right.
+  for (let i = 1; i < l.nodes.length; i++) assert.ok(l.nodes[i].x > l.nodes[i - 1].x)
+  // The open PR is a pill with its number and checks; review and merged are dots.
+  assert.equal(l.nodes[5].pill?.text, '#2160 ✗')
+  assert.equal(l.nodes[7].pill, null)
 })
 
-test('edges: recent ones move, unanswered ones are dashed with their age', () => {
-  const g = graph()
-  const edge = (a: string, b: string) => g.edges.find((e) => [e.from, e.to].sort().join('|') === [a, b].sort().join('|'))
-  const data = edge(`bot:${PO}`, 'bot:MR Data QA')!
-  assert.ok(data)
-  assert.equal(data.waitingSince, NOW - 5 * MIN)
-  assert.equal(data.recent, false)
-  const code = edge('worker:ctx_queue', 'bot:MR Code QA')!
+test('the node where the task waits has a ring in its state colour', () => {
+  const g = graph(DEFAULT_GRAPH_FILTERS, snap(), 900)
+  const ring = (id: string) => lane(g, id).nodes.filter((n) => n.ring).map((n) => [n.key, n.ring])
+  // Waiting on Code QA's answer for 45 minutes: amber on Code QA.
+  assert.deepEqual(ring(`${PO}#241`), [[`chat:${CHATS.codeHome}`, 'blocked']])
+  // Needs the owner: red on its own chat.
+  assert.deepEqual(ring(`${PO}#240`), [[`chat:${CHATS.story}`, 'you']])
+  // Asked Data QA 5 minutes ago: amber on Data QA, the lane itself is running.
+  assert.deepEqual(ring(`${PO}#242`), [[`chat:${CHATS.dataHome}`, 'blocked']])
+  assert.equal(lane(g, `${PO}#242`).state, 'running')
+  assert.equal(chipState(lane(g, `${PO}#243`).task), 'waiting')
+})
+
+test('edges are the task’s messages: unanswered ones carry their wait, arcs skip over nodes', () => {
+  const g = graph(DEFAULT_GRAPH_FILTERS, snap(), 900)
+  const l = lane(g, `${PO}#241`)
+  const idx = (key: string) => l.nodes.findIndex((n) => n.key === key)
+  const edge = (a: string, b: string) => l.edges.find((e) => e.from === Math.min(idx(a), idx(b)) && e.to === Math.max(idx(a), idx(b)))
+  const code = edge('worker:ctx_queue', `chat:${CHATS.codeHome}`)!
   assert.equal(code.waitingSince, NOW - 45 * MIN)
-  const biz = edge('worker:ctx_queue', 'bot:MR QA')!
+  assert.ok(code.path.includes('C'), 'a non-adjacent pair is an arc')
+  const biz = edge('worker:ctx_queue', `chat:${CHATS.bizHome}`)!
   assert.equal(biz.waitingSince, null)
-  assert.equal(biz.count, 2)
-  const recent = buildGraph(snap(), DEFAULT_GRAPH_FILTERS, NOW - 5 * MIN + 60_000).edges.find((e) => e.id === data.id)!
-  assert.equal(recent.recent, true)
+  assert.ok(biz.path.includes('L'), 'neighbours are a straight line')
+  assert.equal(biz.forward, false, 'the newest message went from Biz QA back to the worker')
+  // The run's coordinator is the task's own chat.
+  assert.ok(edge(`chat:${CHATS.queue}`, 'worker:ctx_queue'))
+  const later = buildGraph(snap(), DEFAULT_GRAPH_FILTERS, NOW - 5 * MIN + MIN, 900, estimate)
+  assert.ok(lane(later, `${PO}#242`).edges.some((e) => e.recent))
 })
 
-test('only a handful of chips carry labels', () => {
-  const s = snap()
-  const many: Snapshot = { ...s, tasks: Array.from({ length: 30 }, (_, i) => ({ ...s.tasks[i % s.tasks.length], id: `t${i}` })) }
-  const g = buildGraph(many, DEFAULT_GRAPH_FILTERS, NOW)
-  assert.ok(g.chips.filter((c) => c.labeled).length <= MAX_LABELS)
-  assert.ok(Object.values(g.overflow).reduce((a, b) => a + b, 0) > 0)
-  assert.equal(chipLabel({ ...s.tasks[0], linearKey: null, title: 'Decide: shared series pipeline' }), 'Decide sh…')
-})
-
-test('what is drawn never spells out the owner’s question, and clicks name the task', () => {
+test('a task with no traffic is a short lane; narrow panels fold extra chats into +N', () => {
   const g = graph()
+  assert.deepEqual(lane(g, `${PO}#244`).nodes.map((n) => n.kind), ['origin', 'chat', 'pr', 'review', 'merged'])
+  const l = lane(g, `${PO}#241`)
+  const more = l.nodes.find((n) => n.kind === 'more')!
+  assert.ok(more, '420px has no room for every chat')
+  assert.equal(more.line1, `+${5 - l.nodes.filter((n) => ['origin', 'chat', 'worker'].includes(n.kind)).length}`)
+  // Its edges go to +N, and it carries the ring of a hidden node.
+  assert.equal(more.ring, 'blocked')
+  assert.ok(l.edges.some((e) => e.to === l.nodes.indexOf(more)))
+  // Nothing passes the right edge.
+  for (const ln of g.lanes) for (const n of ln.nodes) assert.ok(n.x + (n.pill ? n.pill.w / 2 : n.r) <= 420 - 8, `${ln.task.id} ${n.key}`)
+})
+
+test('labels fit their slots and are cut on whole words', () => {
+  assert.equal(fit('Decide: shared series pipeline', estimate('Decide: shared…', 12, false), 12, false, estimate), 'Decide: shared…')
+  for (const l of graph().lanes) {
+    for (const n of l.nodes) assert.ok(!/\w…\w/.test(n.line2))
+    assert.ok(!l.head.title.endsWith(' …'))
+  }
+})
+
+test('filters: closed lanes, one bot, only blocked; counts keep needs-you out of blocked', () => {
+  assert.ok(!graph().lanes.some((l) => !l.task.open))
+  assert.ok(graph({ ...DEFAULT_GRAPH_FILTERS, showClosed: true }).lanes.some((l) => l.task.id === `${PO}#200`))
+  assert.deepEqual(
+    graph({ ...DEFAULT_GRAPH_FILTERS, onlyBlocked: true }).lanes.map((l) => l.task.id).sort(),
+    // 243 waits on its own wait note only: waiting, not blocked.
+    [`${CHAD}#300`, `${PO}#240`, `${PO}#241`]
+  )
+  assert.deepEqual(graph({ ...DEFAULT_GRAPH_FILTERS, bot: 'MR Data QA' }).lanes.map((l) => l.task.id), [`${PO}#242`])
+  const g = graph()
+  assert.equal(g.needsYou, 1)
+  assert.equal(g.blocked, g.lanes.filter((l) => l.state === 'blocked').length)
+})
+
+test('bots with no open task sit in one compact row', () => {
+  const s = snap()
+  const quiet: Snapshot = { ...s, bots: [...s.bots, { name: 'Idle bot', specialty: '', paused: false, open: 0 }] }
+  const g = buildGraph(quiet, DEFAULT_GRAPH_FILTERS, NOW, 420, estimate)
+  assert.deepEqual(g.idle, ['Idle bot'])
+  assert.ok(legendHtml(g).includes('No open tasks: Idle bot'))
+})
+
+test('what is drawn never spells out the owner’s question; chat nodes open their chat', () => {
+  const g = graph(DEFAULT_GRAPH_FILTERS, snap(), 900)
   const svg = renderSvg(g, NOW)
   assert.ok(svg.includes(`data-task="${PO}#240"`))
-  assert.ok(svg.includes('needs you'))
-  assert.ok(!svg.includes('Re-send the 17:00'))
+  assert.ok(svg.includes(`data-chat="${CHATS.codeHome}" data-bot="MR Code QA"`))
   assert.ok(svg.includes('⏳ 45m'))
-  assert.ok(svg.includes('animateMotion') === g.edges.some((e) => e.recent))
-  const details = detailsHtml(g.chips.map((c) => ({ task: c.task, state: c.state })))
+  assert.ok(!svg.includes('Re-send the 17:00'))
+  assert.ok(!svg.includes('Code QA: DEV-2700'), 'message subjects stay in the chats')
+  assert.ok(!svg.includes('<script'))
+  const tasks: TaskRow[] = g.lanes.map((l) => l.task)
+  const details = detailsHtml(tasks.map((t) => ({ task: t, state: chipState(t) })))
   assert.ok(details.includes('data-url="https://github.com/acme/backend/pull/2160"'))
   assert.ok(details.includes(`data-open-chat="${PO}#241"`))
   assert.ok(!details.includes('Re-send the 17:00'))
-  assert.ok(!svg.includes('<script'))
 })

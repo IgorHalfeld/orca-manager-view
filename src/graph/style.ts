@@ -18,28 +18,55 @@ label.toggle { display: inline-flex; gap: 4px; align-items: center; color: var(-
 .tabs button { border-radius: 6px; background: transparent; }
 .tabs button[aria-selected="true"] { background: var(--orca-accent); color: var(--orca-accent-foreground); }
 .graph { display: block; overflow: visible; }
-.edge path { fill: none; stroke: var(--orca-border); stroke-width: 1.5; }
-.edge.recent path { stroke: var(--running); }
-.edge.waiting path { stroke: var(--blocked); stroke-dasharray: 4 3; }
+.lane .rule { stroke: var(--orca-border); stroke-width: 1; }
+.lane-head { cursor: pointer; outline: none; }
+.lane-head .hit { fill: transparent; }
+.lane-head:hover .hit, .lane-head:focus .hit { fill: var(--orca-accent); opacity: .5; }
+.lane-head .key { font-size: 12px; font-weight: 600; fill: var(--orca-foreground); }
+.lane-head .title { font-size: 12px; fill: var(--orca-foreground); }
+.lane-head .age { font-size: 10px; fill: var(--orca-muted-foreground); text-anchor: end; }
+.state.you, .ring.you { fill: var(--you); stroke: var(--you); }
+.state.blocked, .ring.blocked { fill: var(--blocked); stroke: var(--blocked); }
+.state.running, .ring.running { fill: var(--running); stroke: var(--running); }
+.state.waiting, .ring.waiting { fill: var(--waiting); stroke: var(--waiting); }
+.state.done, .ring.done { fill: var(--done); stroke: var(--done); }
+.ring { fill: none !important; stroke-width: 2.5; }
+.spine { stroke: var(--orca-border); stroke-width: 1; stroke-dasharray: 1 3; }
+.edge path { fill: none; stroke: var(--orca-muted-foreground); stroke-width: 1.4; opacity: .75; }
+.edge.recent path { stroke: var(--running); opacity: 1; }
+.edge.waiting path { stroke: var(--blocked); stroke-dasharray: 4 3; opacity: 1; }
 .edge .pulse { fill: var(--running); }
-.edge .wait { font-size: 9px; fill: var(--blocked); text-anchor: middle; }
-.node circle { fill: var(--orca-card); stroke: var(--orca-muted-foreground); stroke-width: 1.5; }
-.node.bot { cursor: pointer; }
-.node.worker circle { fill: var(--orca-muted); stroke-dasharray: 2 2; }
-.node.quiet { opacity: 0.45; }
-.node .initials { font-size: 11px; font-weight: 600; text-anchor: middle; fill: var(--orca-foreground); }
-.node .name { font-size: 10px; text-anchor: middle; fill: var(--orca-muted-foreground); }
-.node .more { font-size: 9px; fill: var(--orca-muted-foreground); }
-.chip { cursor: pointer; outline: none; }
-.chip rect, .chip circle { stroke: none; }
-.chip text { font-size: 9px; font-weight: 600; text-anchor: middle; fill: #fff; pointer-events: none; }
-.chip:focus rect, .chip:hover rect, .chip:focus circle, .chip:hover circle { stroke: var(--orca-ring); stroke-width: 2; }
-.chip.you rect, .chip.you circle, .dot.you { fill: var(--you); background: var(--you); }
-.chip.blocked rect, .chip.blocked circle, .dot.blocked { fill: var(--blocked); background: var(--blocked); }
-.chip.running rect, .chip.running circle, .dot.running { fill: var(--running); background: var(--running); }
-.chip.waiting rect, .chip.waiting circle, .dot.waiting { fill: var(--waiting); background: var(--waiting); }
-.chip.done rect, .chip.done circle, .dot.done { fill: var(--done); background: var(--done); }
-.chip .you-dot { fill: var(--you); stroke: var(--orca-background); stroke-width: 1.5; }
+.edge .wait { font-size: 10px; fill: var(--blocked); text-anchor: middle; }
+.arrow path { fill: var(--orca-muted-foreground); }
+.arrow.recent path { fill: var(--running); }
+.arrow.waiting path { fill: var(--blocked); }
+.node text { text-anchor: middle; pointer-events: none; }
+.node .l1 { font-size: 10px; font-weight: 600; fill: var(--orca-foreground); }
+.node .l1.stage { font-weight: 400; fill: var(--orca-muted-foreground); }
+.node .l2 { font-size: 10px; fill: var(--orca-muted-foreground); }
+.node[data-chat] { cursor: pointer; outline: none; }
+.node[data-chat]:hover .body, .node[data-chat]:focus .body { stroke-width: 3; }
+.node .body { stroke-width: 2; fill: var(--orca-muted); stroke: var(--orca-muted-foreground); }
+.node.worker .body { stroke-dasharray: 2 2; }
+.node.origin .body { stroke-width: 1.5; }
+.node.more .body { fill: var(--orca-muted); stroke: var(--orca-border); }
+.node[data-pr] { cursor: pointer; }
+.dot-stage.done { fill: var(--done); }
+.dot-stage.todo { fill: none; stroke: var(--orca-muted-foreground); stroke-width: 1.2; }
+.pill { stroke-width: 0; }
+.pill.plain { fill: var(--orca-muted); stroke: var(--orca-border); stroke-width: 1; }
+.pill.blocked { fill: var(--blocked); }
+.pill.done { fill: var(--done); }
+.pill-text { font-size: 10px; font-weight: 600; fill: var(--orca-foreground); }
+.pill-text.blocked { fill: #1f2328; }
+.pill-text.done { fill: #fff; }
+/* Bot colours stay clear of the state colours (red, amber, blue, green, gray). */
+.c0 { --bot: #8b5cf6; } .c1 { --bot: #14b8a6; } .c2 { --bot: #ec4899; } .c3 { --bot: #b8860b; }
+.c4 { --bot: #d946ef; } .c5 { --bot: #0891b2; } .c6 { --bot: #a0522d; } .c7 { --bot: #6366f1; }
+.node .body[class*=" c"] { stroke: var(--bot); fill: color-mix(in srgb, var(--bot) 35%, var(--orca-card, transparent)); }
+.dot[class*=" c"] { background: var(--bot); }
+.idle { color: var(--orca-muted-foreground); font-size: 10px; margin-top: 4px; }
+.dot.you { background: var(--you); } .dot.blocked { background: var(--blocked); } .dot.running { background: var(--running); } .dot.waiting { background: var(--waiting); } .dot.done { background: var(--done); }
 .legend { display: flex; gap: 10px; flex-wrap: wrap; color: var(--orca-muted-foreground); font-size: 10px; margin-top: 6px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; margin-right: 4px; }
 #card { position: fixed; z-index: 5; max-width: 240px; padding: 8px; border-radius: var(--orca-radius, 8px); background: var(--orca-popover); color: var(--orca-popover-foreground); border: 1px solid var(--orca-border); box-shadow: 0 4px 16px rgba(0,0,0,.2); pointer-events: none; }

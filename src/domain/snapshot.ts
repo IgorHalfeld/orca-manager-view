@@ -1,5 +1,5 @@
 // Raw CLI output -> the Snapshot the panel draws, and the deltas the worker posts. Pure.
-import type { BotInfo, FeedEntry, ItemStatus, PrInfo, Snapshot, SnapshotDelta, TaskRow, Validation, WorkerInfo } from '../protocol'
+import type { BotInfo, FeedEntry, FlowEnd, FlowMessage, ItemStatus, PrInfo, Snapshot, SnapshotDelta, TaskRow, Validation, WorkerInfo } from '../protocol'
 import { blockedReasons, classifyValidator, deriveSteps, waitNote } from './flow'
 import { itemTexts, linearKey, linearSlug, linearUrl } from './linear'
 import {
@@ -12,6 +12,7 @@ import {
   messageAt,
   parseHandle,
   repliesByThread,
+  type Endpoint,
   type Index,
   type Matching
 } from './messages'
@@ -21,6 +22,8 @@ export const OPEN_STATUSES: ItemStatus[] = ['needs_you', 'in_progress', 'waiting
 /** "Recent" closed items: closed within this window. */
 export const RECENT_MS = 3 * 24 * 60 * 60 * 1000
 export const FEED_SIZE = 50
+/** Messages kept per task for its flow lane. */
+export const FLOW_SIZE = 40
 
 export interface BuildOptions {
   now: number
@@ -192,6 +195,15 @@ function buildTask(
     : home
       ? { id: home.id, title: home.title || 'Home', home: true }
       : null
+  const end = (h: string | null): FlowEnd => flowEnd(parseHandle(h, index), key, index, matching)
+  const flowMessages: FlowMessage[] = sorted.slice(-FLOW_SIZE).map((m) => ({
+    id: m.id,
+    type: m.type,
+    at: messageAt(m),
+    from: end(m.from_handle),
+    to: end(m.to_handle),
+    ...(m.type === 'question' || m.type === 'handoff' ? { answeredAt: answeredAt(m, inputs.messages, replies, index) } : {})
+  }))
   return {
     id: key,
     number: item.number,
@@ -203,6 +215,8 @@ function buildTask(
     linearUrl: linearUrl(key2, texts, ctx.slug),
     chat,
     chatState: chat ? inputs.agentStates[chat.id] ?? null : null,
+    origin: item.chat && item.chat.kind !== 'home' && home && home.id !== item.chat.id ? { id: home.id, title: home.title || 'Home' } : null,
+    flow: flowMessages,
     steps: deriveSteps(flow),
     blocked: blockedReasons({
       open,
@@ -225,6 +239,32 @@ function buildTask(
       .map((e) => ({ at: e.at, text: String(e.data!.text) })),
     updatedAt: item.updatedAt ?? item.lastActivityAt ?? 0,
     closedAt: item.closedAt ?? null
+  }
+}
+
+/** A message end as a flow node. A run's coordinator mailbox is the task's own chat when the run is this task's. */
+export function flowEnd(e: Endpoint, key: string, index: Index, matching: Matching): FlowEnd {
+  switch (e.kind) {
+    case 'chat':
+      return { key: `chat:${e.chatId}`, kind: 'chat', bot: e.bot, label: e.home ? 'Home' : e.title || 'Chat', chatId: e.chatId, home: e.home }
+    case 'dispatch': {
+      const owner = index.dispatchItem.get(e.ref)
+      return { key: `worker:${e.ref}`, kind: 'worker', bot: owner ? index.items.get(owner)?.bot ?? null : null, label: index.dispatchTitle.get(e.ref) ?? 'worker', chatId: null, home: false }
+    }
+    case 'run': {
+      const owner = matching.byRun.get(e.runId)
+      const chat = owner ? index.items.get(owner)?.item.chat : undefined
+      if (owner === key && chat) {
+        const ref = index.chats.get(chat.id)
+        return { key: `chat:${chat.id}`, kind: 'chat', bot: ref?.bot ?? null, label: ref?.home ? 'Home' : ref?.title || 'Chat', chatId: chat.id, home: ref?.home ?? false }
+      }
+      const label = labelOf(e, index, matching)
+      return { key: `other:${label}`, kind: 'other', bot: owner ? index.items.get(owner)?.bot ?? null : null, label, chatId: null, home: false }
+    }
+    default: {
+      const label = labelOf(e, index, matching)
+      return { key: `other:${label}`, kind: 'other', bot: null, label, chatId: null, home: false }
+    }
   }
 }
 

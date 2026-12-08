@@ -60,6 +60,29 @@ export interface WorkerInfo {
   agent: string | null
 }
 
+/** One end of a message in a task's flow: a bot chat, a worker, or something else (a run, Orca). */
+export interface FlowEnd {
+  /** `chat:<id>`, `worker:<ref>`, or `other:<label>`. A run of this task is its own chat. */
+  key: string
+  kind: 'chat' | 'worker' | 'other'
+  bot: string | null
+  /** Chat title (Home for a Home chat), the worker's title, or a short label. */
+  label: string
+  chatId: string | null
+  home: boolean
+}
+
+/** A message matched to a task, oldest first. Only the type and ends: subjects stay in the chats. */
+export interface FlowMessage {
+  id: string
+  type: string
+  at: number
+  from: FlowEnd
+  to: FlowEnd
+  /** For a question or handoff: when it was answered, or null while it waits. Undefined for other types. */
+  answeredAt?: number | null
+}
+
 export interface TaskRow {
   /** `<bot>#<number>`: item numbers are per Orca, but the bot keeps it readable. */
   id: string
@@ -71,6 +94,10 @@ export interface TaskRow {
   linearKey: string | null
   linearUrl: string | null
   chat: { id: string; title: string; home: boolean } | null
+  /** Where the task started: its bot's Home chat, when the task has a chat of its own. */
+  origin: { id: string; title: string } | null
+  /** Its messages between chats and workers, oldest first (the newest FLOW_SIZE). */
+  flow: FlowMessage[]
   /** Live agent state of the chat's terminal, from agent.status.changed, when Orca tied it to this chat. */
   chatState: 'working' | 'blocked' | 'waiting' | 'done' | null
   steps: Step[]
