@@ -20,8 +20,8 @@
         "id": "manager-view",
         "title": "Manager View",
         "icon": "gauge",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "src/graph/main.ts",
+        "ui": "html"
       }
     ],
     "events": [
@@ -42,7 +42,7 @@
       {
         "key": "linearWorkspace",
         "title": "Linear workspace",
-        "description": "The slug in linear.app/<slug>/issue/… for Open Linear buttons. Empty: taken from Linear links the items already have.",
+        "description": "The slug in linear.app/<slug>/issue/\u2026 for Open Linear buttons. Empty: taken from Linear links the items already have.",
         "type": "string",
         "default": "",
         "placeholder": "tikr"

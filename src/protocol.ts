@@ -90,6 +90,12 @@ export interface FeedEntry {
   to: string
   subject: string
   at: number
+  /** The bot at each end: the chat's bot, or the bot whose task the worker or run serves. */
+  fromBot: string | null
+  toBot: string | null
+  /** The worker (dispatch ref) at each end, when it is one. */
+  fromWorker: string | null
+  toWorker: string | null
   /** The task the message was matched to, if any. */
   taskId: string | null
   answered: boolean | null

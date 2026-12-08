@@ -158,8 +158,6 @@ export function deriveSteps(input: FlowInput): Step[] {
 export interface BlockInput {
   open: boolean
   status: string
-  /** The item's open question to the owner (Needs you). */
-  question: string | null
   /** The item's wait note (Waiting). */
   waitNote: string | null
   updatedAt: number | null
@@ -175,7 +173,7 @@ export interface BlockInput {
 
 /**
  * Why a task is stuck, most urgent first. Closed items are never blocked.
- *  1. needs_you: the item waits for the owner's answer (its question's gist);
+ *  1. needs_you: the item waits for the owner's answer (a marker only: the question is not shown);
  *  2. waiting: the item's own wait note;
  *  3. gate: a pending decision gate in one of the task's runs;
  *  4. question: a bot-to-bot question or handoff with no answer after staleMs;
@@ -186,7 +184,8 @@ export interface BlockInput {
 export function blockedReasons(input: BlockInput): BlockReason[] {
   if (!input.open) return []
   const out: BlockReason[] = []
-  if (input.status === 'needs_you') out.push({ kind: 'needs_you', text: `Needs you: ${input.question || 'answer in its chat'}`, since: input.updatedAt })
+  // Only a marker: what the owner is asked stays in the chat, which the panel opens.
+  if (input.status === 'needs_you') out.push({ kind: 'needs_you', text: 'Needs you', since: input.updatedAt })
   if (input.status === 'waiting') out.push({ kind: 'waiting', text: `Waiting: ${input.waitNote || 'no note'}`, since: input.updatedAt })
   for (const g of input.gates) out.push({ kind: 'gate', text: `Gate: ${g.question}`, since: g.at })
   for (const q of input.questions) {

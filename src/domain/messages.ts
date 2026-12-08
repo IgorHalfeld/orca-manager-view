@@ -231,3 +231,21 @@ export function answeredAt(m: RawMessage, all: RawMessage[], replies: Map<string
   if (reply === null) return later
   return later === null ? reply : Math.min(reply, later)
 }
+
+/** The bot behind an endpoint (a chat's bot; for a worker or run, the bot whose task it serves) and the worker ref. */
+export function endOf(e: Endpoint, index: Index, matching: Matching): { bot: string | null; worker: string | null } {
+  switch (e.kind) {
+    case 'chat':
+      return { bot: e.bot, worker: null }
+    case 'dispatch': {
+      const key = index.dispatchItem.get(e.ref)
+      return { bot: key ? index.items.get(key)?.bot ?? null : null, worker: e.ref }
+    }
+    case 'run': {
+      const key = matching.byRun.get(e.runId)
+      return { bot: key ? index.items.get(key)?.bot ?? null : null, worker: null }
+    }
+    default:
+      return { bot: null, worker: null }
+  }
+}

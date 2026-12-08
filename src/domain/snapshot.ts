@@ -5,6 +5,7 @@ import { itemTexts, linearKey, linearSlug, linearUrl } from './linear'
 import {
   answeredAt,
   buildIndex,
+  endOf,
   itemKey,
   labelOf,
   matchMessages,
@@ -184,7 +185,13 @@ function buildTask(
   const prs = itemPrs(item, inputs.gh)
   const flow = { open, status: item.status, linearKey: key2, validations, prs, staleMs: opts.staleMs, now: opts.now }
   const events = inputs.events[key] ?? []
-  const question = item.question?.gist || item.question?.text?.split('\n')[0] || null
+  // The item's chat, else its bot's Home chat: where a click on the task goes.
+  const home = (inputs.chats[bot] ?? []).find((c) => c.home && !c.closed)
+  const chat = item.chat
+    ? { id: item.chat.id, title: item.chat.title || 'Chat', home: item.chat.kind === 'home' }
+    : home
+      ? { id: home.id, title: home.title || 'Home', home: true }
+      : null
   return {
     id: key,
     number: item.number,
@@ -194,13 +201,12 @@ function buildTask(
     open,
     linearKey: key2,
     linearUrl: linearUrl(key2, texts, ctx.slug),
-    chat: item.chat ? { id: item.chat.id, title: item.chat.title || 'Chat', home: item.chat.kind === 'home' } : null,
-    chatState: item.chat ? inputs.agentStates[item.chat.id] ?? null : null,
+    chat,
+    chatState: chat ? inputs.agentStates[chat.id] ?? null : null,
     steps: deriveSteps(flow),
     blocked: blockedReasons({
       open,
       status: item.status,
-      question,
       waitNote: waitNote(item.wait),
       updatedAt: item.updatedAt ?? null,
       questions,
@@ -254,16 +260,26 @@ export function buildSnapshot(inputs: RawInputs, opts: BuildOptions): Snapshot {
   const feed: FeedEntry[] = [...inputs.messages]
     .sort((a, b) => messageAt(b) - messageAt(a))
     .slice(0, FEED_SIZE)
-    .map((m) => ({
+    .map((m) => {
+      const from = parseHandle(m.from_handle, index)
+      const to = parseHandle(m.to_handle, index)
+      const a = endOf(from, index, matching)
+      const b = endOf(to, index, matching)
+      return {
       id: m.id,
       type: m.type,
-      from: labelOf(parseHandle(m.from_handle, index), index, matching),
-      to: labelOf(parseHandle(m.to_handle, index), index, matching),
+      from: labelOf(from, index, matching),
+      to: labelOf(to, index, matching),
+      fromBot: a.bot,
+      toBot: b.bot,
+      fromWorker: a.worker,
+      toWorker: b.worker,
       subject: m.subject,
       at: messageAt(m),
       taskId: matching.byMessage.get(m.id) ?? null,
       answered: m.type === 'question' || m.type === 'handoff' ? answeredAt(m, inputs.messages, replies, index) !== null : null
-    }))
+      }
+    })
 
   const bots: BotInfo[] = inputs.bots.map((b) => ({
     name: b.name,

@@ -108,7 +108,6 @@ test('blocked reasons: owner, wait note, gate, stale question, escalation, check
   const input = {
     open: true,
     status: 'needs_you',
-    question: 'Ship it?',
     waitNote: null,
     updatedAt: NOW,
     questions: [
@@ -124,7 +123,7 @@ test('blocked reasons: owner, wait note, gate, stale question, escalation, check
   assert.deepEqual(
     blockedReasons(input).map((b) => b.text),
     [
-      'Needs you: Ship it?',
+      'Needs you',
       'Gate: Deploy?',
       'No answer for 30m: a → b: old',
       'Escalation from worker x: Worker stopped without reporting',
@@ -164,7 +163,9 @@ test('snapshot: the needs-you task with a PR whose review now requests changes',
     t.blocked.map((b) => b.kind),
     ['needs_you', 'changes']
   )
-  assert.equal(t.blocked[0].text, 'Needs you: Re-send the 17:00 alert when it skips?')
+  // The question itself never leaves the item: the panel opens the chat instead.
+  assert.equal(t.blocked[0].text, 'Needs you')
+  assert.ok(!JSON.stringify(t).includes('Re-send the 17:00'))
   assert.equal(t.prs[0].source, 'gh')
   assert.deepEqual(
     t.comments.map((c) => c.text),
@@ -229,6 +230,10 @@ test('snapshot: feed is newest first with readable endpoints and the matched tas
     type: 'question',
     from: 'MR Product Owner · Sector lead wait',
     to: 'MR Data QA',
+    fromBot: PO,
+    toBot: 'MR Data QA',
+    fromWorker: null,
+    toWorker: null,
     subject: 'Data QA: sector lead wait record',
     at: NOW - 5 * MIN,
     taskId: `${PO}#242`,
@@ -236,6 +241,7 @@ test('snapshot: feed is newest first with readable endpoints and the matched tas
   })
   const byId = Object.fromEntries(feed.map((e) => [e.id, e]))
   assert.equal(byId.m7.to, 'MR Product Owner (coordinator)')
+  assert.deepEqual([byId.m7.fromBot, byId.m7.fromWorker, byId.m7.toBot], [PO, 'ctx_queue', PO])
   assert.equal(byId.m3.taskId, `${PO}#240`)
   assert.equal(byId.m2.answered, true)
 })
@@ -273,4 +279,11 @@ test('the Linear workspace also comes from mail bodies', () => {
   w.messages[0] = { ...w.messages[0], body: 'Spec: https://linear.app/zeta/issue/DEV-9/x' }
   const s = buildSnapshot(inputsOf(w), { now: NOW, includeClosed: false, staleMs: STALE })
   assert.equal(task(s, `${PO}#240`).linearUrl, 'https://linear.app/zeta/issue/DEV-2699')
+})
+
+test('a task without a chat points at its bot’s Home chat', () => {
+  const w = world()
+  w.items[PO][4] = { ...w.items[PO][4], chat: null }
+  const s = buildSnapshot(inputsOf(w), { now: NOW, includeClosed: false, staleMs: STALE })
+  assert.deepEqual(task(s, `${PO}#244`).chat, { id: '11111111-0000-4000-8000-0000000000a0', title: 'Home', home: true })
 })
