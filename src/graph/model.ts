@@ -2,11 +2,12 @@
 // One lane per task chat (and per Home chat, and per QA chat no lane claimed), needs-you first,
 // then newest activity. A lane reads left to right: the bot's Home chat where its item started ->
 // the lane's own chat -> the chats and workers it talked to or opened (validators, reviewers, its
-// workers), in the order it first reached them -> PR -> review -> merged (only when it has items).
+// workers), the one that moved last first -> PR -> review -> merged (only when it has items).
 // Edges are the lane's real messages between those nodes. Nodes are coloured by their bot; the node
 // where the lane waits now has a ring in its state colour. Pure (no DOM): text width comes from
 // `measure` (canvas in the panel, an estimate in tests).
 import type { FlowEnd, LaneRow, Snapshot } from '../protocol'
+import { nodeActivity } from '../domain/lanes'
 import { BADGE, TYPE, type Font } from './tokens'
 
 /** How far back a chat's activity keeps it on the diagram. */
@@ -210,8 +211,9 @@ export function filterLanes(s: Snapshot, f: GraphFilters, now: number): LaneRow[
   return kept.filter((t) => !(t.kind === 'home' && !t.items.length && !t.flow.length && t.chat && drawn.has(t.chat.id)))
 }
 
-/** Needs-you first, then newest activity. */
-export const laneSort = (a: LaneRow, b: LaneRow) => Number(chipState(b) === 'you') - Number(chipState(a) === 'you') || lastActivity(b) - lastActivity(a)
+/** Needs-you first, then newest activity (ties: by id, so the order holds between redraws). */
+export const laneSort = (a: LaneRow, b: LaneRow) =>
+  Number(chipState(b) === 'you') - Number(chipState(a) === 'you') || lastActivity(b) - lastActivity(a) || a.id.localeCompare(b.id)
 
 /** Whole words up to `max` characters; a single longer word is cut with an ellipsis. */
 export function shortWords(text: string, max: number): string {
@@ -301,7 +303,7 @@ export function layoutLane(t: LaneRow, top: number, width: number, now: number, 
   const at = waitsOn(t)
   const state = chipState(t)
 
-  // Chat and worker slots, in first-contact order after the origin and the task's chat.
+  // Chat and worker slots after the origin and the task's chat (ordered by activity below).
   const ends = new Map<string, FlowEnd>()
   for (const m of t.flow) for (const e of [m.from, m.to]) if (!ends.has(e.key)) ends.set(e.key, e)
   const originKey = t.origin ? `chat:${t.origin.id}` : null
@@ -328,6 +330,11 @@ export function layoutLane(t: LaneRow, top: number, width: number, now: number, 
       people.push({ key, kind: 'worker', end: { key, kind: 'worker', bot: t.bot, label: w.title, chatId: null, home: false } })
     }
   }
+  // After the origin and the task's chat: newest activity first, so the chats that moved last sit
+  // next to it (short arcs) and the stalest fold first. Ties keep first-contact order.
+  const moved = nodeActivity(t)
+  const fixed = people.findIndex((p) => p.key === own) + 1
+  people.splice(fixed, people.length - fixed, ...people.slice(fixed).sort((a, b) => (moved.get(b.key) ?? 0) - (moved.get(a.key) ?? 0)))
 
   // Stages: PR (a pill while open), review (a pill while under way), merged; the rest are small dots.
   const step = (k: string) => t.steps.find((s) => s.key === k)?.state ?? 'todo'

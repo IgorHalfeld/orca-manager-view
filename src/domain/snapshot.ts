@@ -1,7 +1,7 @@
 // Raw CLI output -> the Snapshot the panel draws, and the deltas the worker posts. Pure.
 import type { BotInfo, FeedEntry, FlowEnd, FlowMessage, ItemStatus, LaneRow, PrInfo, Snapshot, SnapshotDelta, TaskRow, Validation, WorkerInfo } from '../protocol'
 import { blockedReasons, classifyValidator, deriveSteps, waitNote } from './flow'
-import { buildLanes } from './lanes'
+import { buildLanes, byLastActivity } from './lanes'
 import { itemTexts, linearKey, linearSlug, linearUrl } from './linear'
 import {
   answeredAt,
@@ -238,7 +238,8 @@ function buildTask(
       .filter((e) => e.kind === 'commented' && typeof e.data?.text === 'string')
       .slice(-3)
       .map((e) => ({ at: e.at, text: String(e.data!.text) })),
-    updatedAt: item.updatedAt ?? item.lastActivityAt ?? 0,
+    // Its last activity: whichever of the two Orca moved last.
+    updatedAt: Math.max(item.updatedAt ?? 0, item.lastActivityAt ?? 0),
     closedAt: item.closedAt ?? null
   }
 }
@@ -334,7 +335,7 @@ export function buildSnapshot(inputs: RawInputs, opts: BuildOptions): Snapshot {
 }
 
 /** Newest activity first. */
-export const laneOrder = (a: LaneRow, b: LaneRow) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+export const laneOrder = byLastActivity
 
 function diffRows<T extends { id: string }>(prev: T[], next: T[]): { upserts: T[]; removed: string[] } {
   const before = new Map(prev.map((t) => [t.id, JSON.stringify(t)]))

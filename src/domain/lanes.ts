@@ -386,7 +386,8 @@ export function buildLanes(input: LaneInput): LaneRow[] {
       to: flowEnd(p.to, d),
       ...(ASKS.has(p.m.type) ? { answeredAt: answeredAt(p.m, inputs.messages, input.replies, index) } : {})
     }))
-    const members: LaneChat[] = [d.chat, ...d.members.filter((m) => m !== d.chat).sort((a, b) => a.at - b.at)]
+    // Its own chat first, then the chats it opened, newest activity first.
+    const members: LaneChat[] = [d.chat, ...d.members.filter((m) => m !== d.chat).sort((a, b) => b.at - a.at)]
       .filter((c): c is ChatRec => Boolean(c))
       .map((c) => ({ id: c.id, bot: c.bot, title: c.home ? 'Home' : shortTitle(c.title) || 'Chat', home: c.home, at: c.at }))
     // Workers: its items' links, and the workers its mail names (state from worker-list).
@@ -447,6 +448,21 @@ export function buildLanes(input: LaneInput): LaneRow[] {
       closedAt: items.length && !anyOpen ? Math.max(...items.map((t) => t.closedAt ?? 0)) || null : null
     }
   }
+}
+
+/** Newest activity first; ties keep a stable order by id. Needs-you pinning is the diagram's (laneSort). */
+export const byLastActivity = (a: Pick<LaneRow, 'updatedAt' | 'id'>, b: Pick<LaneRow, 'updatedAt' | 'id'>) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+
+/**
+ * When each node of a lane last moved, by flow key ("chat:<id>", "worker:<ref>", …): its newest
+ * message either way, or for a chat it opened with no mail, that chat's last activity.
+ */
+export function nodeActivity(t: Pick<LaneRow, 'flow' | 'members'>): Map<string, number> {
+  const out = new Map<string, number>()
+  const bump = (key: string, at: number) => out.set(key, Math.max(out.get(key) ?? 0, at))
+  for (const m of t.flow) for (const e of [m.from, m.to]) bump(e.key, m.at)
+  for (const c of t.members) bump(`chat:${c.id}`, c.at)
+  return out
 }
 
 export const isActiveWorker = (state: string) => ACTIVE_WORKER.has(state)

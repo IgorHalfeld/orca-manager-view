@@ -1,8 +1,8 @@
 // The derivation rules (src/domain/flow.ts, messages.ts, snapshot.ts) over fixture CLI output.
 import { assert, test } from 'orca/testing'
 import type { PrInfo, Snapshot, TaskRow, Validation } from '../protocol'
-import { CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
-import { askedByHandle, prNumbersIn } from './lanes'
+import { BIZ, CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
+import { askedByHandle, byLastActivity, nodeActivity, prNumbersIn } from './lanes'
 import { blockedReasons, classifyValidator, deriveSteps, waitNote, type FlowInput } from './flow'
 import { keysIn, linearKey, linearSlug } from './linear'
 import { applyDelta, buildSnapshot, diffSnapshots, rollupChecks } from './snapshot'
@@ -313,4 +313,43 @@ test('lanes: one per task chat with its items joined, QA chats attached; deltas 
   assert.deepEqual(delta.laneUpserts.map((l) => l.id), [`chat:${CHATS.dataOrphan}`])
   assert.deepEqual(delta.upserts, [])
   assert.deepEqual(applyDelta(s, delta).lanes, next.lanes)
+})
+
+test('lanes: newest activity first, a lane’s last activity is the latest of its chats, items and mail', () => {
+  const ids = (x: Snapshot) => x.lanes.map((l) => l.id)
+  const base = snap()
+  assert.deepEqual(base.lanes.map((l) => l.updatedAt), [...base.lanes].sort(byLastActivity).map((l) => l.updatedAt))
+  assert.notEqual(base.lanes[0].id, `chat:${CHATS.planning}`, 'the 3-day-old planning chat starts low')
+  // Its chat moved.
+  let w = world()
+  w.chats[PO].find((c) => c.id === CHATS.planning)!.lastActivityAt = NOW - 1000
+  assert.equal(ids(snap(false, w))[0], `chat:${CHATS.planning}`)
+  // Mail reached it (the chat itself did not move).
+  w = world()
+  w.messages.unshift({ ...w.messages[0], id: 'm-new', type: 'status', from_handle: `orca_session_id:${CHATS.dataHome}`, to_handle: `orca_session_id:${CHATS.planning}`, subject: 'Planning note', created_at: new Date(NOW - 1000).toISOString() })
+  const byMail = snap(false, w)
+  assert.equal(ids(byMail)[0], `chat:${CHATS.planning}`)
+  assert.equal(byMail.lanes[0].updatedAt, NOW - 1000)
+  // An item's lastActivityAt moved past its updatedAt.
+  w = world()
+  const item = w.items[PO].find((i) => i.number === 243)!
+  item.lastActivityAt = NOW - 1000
+  const byItem = snap(false, w)
+  assert.equal(ids(byItem)[0], `chat:${CHATS.timeline}`)
+  assert.equal(task(byItem, byItem.tasks.find((t) => t.number === 243)!.id).updatedAt, NOW - 1000)
+  // Ties keep a stable order.
+  assert.equal(byLastActivity({ id: 'a', updatedAt: 1 }, { id: 'b', updatedAt: 1 }), -1)
+  assert.ok(byLastActivity({ id: 'b', updatedAt: 2 }, { id: 'a', updatedAt: 1 }) < 0)
+})
+
+test('lanes: the chats a lane opened are listed newest first, and each node knows when it last moved', () => {
+  const w = world()
+  const asked = w.chats[BIZ].find((c) => c.id === CHATS.bizStory)!
+  const second = { ...asked, id: '22222222-0000-4000-8000-000000000002', title: 'MR Product Owner: Biz QA: DEV-2699 second look', lastActivityAt: NOW - 2 * MIN }
+  w.chats[BIZ].push(second)
+  const lane = snap(false, w).lanes.find((l) => l.id === `chat:${CHATS.story}`)!
+  assert.deepEqual(lane.members.map((m) => m.id), [CHATS.story, second.id, CHATS.bizStory])
+  const moved = nodeActivity(lane)
+  assert.equal(moved.get(`chat:${second.id}`), NOW - 2 * MIN)
+  for (const m of lane.flow) for (const e of [m.from, m.to]) assert.ok(moved.get(e.key)! >= m.at)
 })

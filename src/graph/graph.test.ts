@@ -7,6 +7,7 @@ import { CHAD, CHATS, inputsOf, NOW, PO, world } from '../test/fixtures'
 import { buildGraph, chipState, DEFAULT_GRAPH_FILTERS, estimate, fit, SIZE, type Graph, type Lane } from './model'
 const L = (chat: string) => `chat:${chat}`
 import { TYPE } from './tokens'
+import { nodeActivity } from '../domain/lanes'
 import { detailsHtml, legendHtml, renderLanes } from './render'
 
 const MIN = 60_000
@@ -223,11 +224,15 @@ test('the README demo shows one of each thing the diagram draws', () => {
   const g = buildGraph(demoSnapshot(), DEFAULT_GRAPH_FILTERS, DEMO_NOW, 908, estimate)
   const byKey = (key: string) => g.lanes.find((l) => l.head.key === key && l.task.kind !== 'qa')!
   const ring = (l: Lane) => l.nodes.filter((n) => n.ring).map((n) => `${n.kind}:${n.ring}`)
-  // Needs-you first, then the full fan-out: Home, task chat, worker, three validators and a reviewer, then PR and review.
+  // Needs-you first, then newest activity first.
   assert.equal(g.lanes[0].head.key, 'APP-318')
+  const rest = g.lanes.slice(1).map((l) => l.head.lastAt)
+  assert.deepEqual(rest, [...rest].sort((a, b) => b - a))
+  // The full fan-out: Home, task chat, then the reviewer, worker and three validators, the one that moved last first; then PR and review.
   const fan = g.lanes[1]
   assert.equal(fan.head.key, 'APP-311')
-  assert.deepEqual(fan.nodes.map((n) => n.kind), ['origin', 'chat', 'worker', 'chat', 'chat', 'chat', 'chat', 'pr', 'review', 'merged'])
+  assert.deepEqual(fan.nodes.map((n) => n.kind), ['origin', 'chat', 'chat', 'worker', 'chat', 'chat', 'chat', 'pr', 'review', 'merged'])
+  assert.deepEqual(fan.nodes.slice(2, 7).map((n) => n.line1), ['Review Desk', 'Roadmap Lead', 'Code Check', 'Schema Check', 'Rules Check'])
   assert.equal(fan.nodes[7].pill?.text, '#482 ✓')
   assert.equal(fan.nodes[8].pill?.text, 'changes')
   assert.deepEqual(ring(byKey('APP-318')), ['chat:you'])
@@ -307,4 +312,28 @@ test('wrap mode: the connector and the edges that cross rows run from the end of
     assert.deepEqual(w.nodes.map((n) => [n.key, n.x, n.y]), ln.nodes.map((n) => [n.key, n.x, n.y]))
     assert.deepEqual(w.edges.map((e) => e.path), ln.edges.map((e) => e.path))
   }
+})
+
+test('lanes and the chats in them follow last activity in every window, wrapped or not, and past the lane limit', () => {
+  const s = snap()
+  for (const window of ['24h', '7d', '30d'] as const) {
+    for (const wrap of [false, true]) {
+      const f = { ...DEFAULT_GRAPH_FILTERS, window }
+      const all = buildGraph(s, f, NOW, 640, estimate, new Set(), wrap)
+      const at = all.lanes.filter((l) => l.state !== 'you').map((l) => l.head.lastAt)
+      assert.deepEqual(at, [...at].sort((a, b) => b - a), `${window} wrap=${wrap}`)
+      // The lane limit keeps the first lanes of that order: the most recently active.
+      const cut = buildGraph(s, f, NOW, 640, estimate, new Set(), wrap, 3)
+      assert.deepEqual(cut.lanes.map((l) => l.task.id), all.lanes.slice(0, 3).map((l) => l.task.id))
+    }
+  }
+  // Inside a lane, after the origin and its chat: the node that moved last first; folding hides the stalest.
+  const wide = lane(buildGraph(s, DEFAULT_GRAPH_FILTERS, NOW, 1100, estimate), L(CHATS.queue))
+  const moved = nodeActivity(wide.task)
+  const order = wide.nodes.slice(2).filter((n) => ['chat', 'worker'].includes(n.kind)).map((n) => moved.get(n.key) ?? 0)
+  assert.deepEqual(order, [...order].sort((a, b) => b - a))
+  const narrow = lane(buildGraph(s, DEFAULT_GRAPH_FILTERS, NOW, 420, estimate), L(CHATS.queue))
+  const kept = narrow.nodes.filter((n) => ['origin', 'chat', 'worker'].includes(n.kind)).map((n) => n.key)
+  assert.ok(narrow.folded > 0)
+  assert.deepEqual(kept, wide.nodes.slice(0, kept.length).map((n) => n.key))
 })
