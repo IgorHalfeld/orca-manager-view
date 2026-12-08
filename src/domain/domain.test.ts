@@ -263,3 +263,14 @@ test('deltas carry only what changed and rebuild the same snapshot', () => {
   assert.equal(delta.feed, null)
   assert.deepEqual(applyDelta(a, delta), b)
 })
+
+test('the Linear workspace also comes from mail bodies', () => {
+  const w = world()
+  for (const list of Object.values(w.items)) for (const i of list) {
+    i.description = (i.description ?? '').replace(/https:\/\/linear\S+/g, '')
+    i.links = (i.links ?? []).filter((l) => l.kind !== 'url')
+  }
+  w.messages[0] = { ...w.messages[0], body: 'Spec: https://linear.app/zeta/issue/DEV-9/x' }
+  const s = buildSnapshot(inputsOf(w), { now: NOW, includeClosed: false, staleMs: STALE })
+  assert.equal(task(s, `${PO}#240`).linearUrl, 'https://linear.app/zeta/issue/DEV-2699')
+})

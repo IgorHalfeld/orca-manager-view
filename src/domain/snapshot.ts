@@ -239,7 +239,8 @@ export function buildSnapshot(inputs: RawInputs, opts: BuildOptions): Snapshot {
   const matching = matchMessages(inputs.messages, index, keyOf)
   const replies = repliesByThread(inputs.messages)
   const specialty = new Map(inputs.bots.map((b) => [b.name, b.specialty ?? '']))
-  const allTexts = Object.values(inputs.items).flatMap((l) => l.flatMap(itemTexts))
+  // Linear URLs are rare on open items: closed items and mail bodies (run objectives, handoffs) name the workspace too.
+  const allTexts = [...Object.values(inputs.items).flatMap((l) => l.flatMap(itemTexts)), ...inputs.messages.map((m) => `${m.subject} ${m.body ?? ''}`)]
   const slug = opts.linearWorkspace?.trim() || linearSlug(allTexts)
   const mail = mailByTask(inputs.messages, matching)
   const ctx = { inputs, index, matching, replies, specialty, slug, opts }
