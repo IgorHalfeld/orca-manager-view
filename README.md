@@ -6,6 +6,13 @@ A live diagram of everything your Orca bots are doing. A product-owner bot hands
 
 <sub>Screenshot of the `demo` scenario in `src/test/demo.ts`: the bots, chats, tickets, PRs and messages are made up.</sub>
 
+> [!WARNING]
+> **This plugin is vibe coded.** It was built almost entirely by AI agents, reviewed lightly and
+> tested mostly with unit tests and stand-in data. It runs its own Node.js code with your user
+> account's access, calls the `orca` CLI and `gh` every few seconds while the panel is open, and
+> reads every bot's items, chats and orchestration mail. Read the code before you approve it, and
+> expect rough edges.
+
 - **Diagram** (default): the flow of each task between chats. Each open task gets one lane, newest activity first. The header shows its Linear key (or #number), a short title and how long ago it last moved. Read left to right, a lane shows:
   - the bot's Home chat where the task started (a small dot);
   - the task's own chat;
