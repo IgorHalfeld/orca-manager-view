@@ -130,3 +130,19 @@ test('what is drawn never spells out the owner’s question; chat nodes open the
   assert.ok(details.includes(`data-open-chat="${PO}#241"`))
   assert.ok(!details.includes('Re-send the 17:00'))
 })
+
+test('a collapsed lane is just its header, and the lanes under it move up', () => {
+  const s = snap()
+  const open = buildGraph(s, DEFAULT_GRAPH_FILTERS, NOW, 420, estimate)
+  const id = open.lanes[0].task.id
+  const folded = buildGraph(s, DEFAULT_GRAPH_FILTERS, NOW, 420, estimate, new Set([id]))
+  assert.equal(folded.lanes[0].collapsed, true)
+  assert.equal(folded.lanes[0].height, 20)
+  assert.equal(folded.lanes[1].top, open.lanes[1].top - (open.lanes[0].height - 20))
+  const svg = renderSvg(folded, NOW)
+  assert.ok(svg.includes(`data-toggle="${id}"`) && svg.includes('aria-expanded="false"'))
+  // Its header still opens the chat; its nodes are not drawn.
+  const lane = svg.slice(svg.indexOf(`data-lane="${id}"`), svg.indexOf(`data-lane="${folded.lanes[1].task.id}"`))
+  assert.ok(lane.includes(`data-task="${id}"`))
+  assert.ok(!lane.includes('class="node'))
+})

@@ -44,14 +44,22 @@ function nodeSvg(n: LaneNode, cy: number, taskId: string): string {
 function laneSvg(l: Lane, width: number, now: number): string {
   const t = l.task
   const y = l.top
+  const fold = l.collapsed ? 'Expand' : 'Collapse'
+  // The chevron folds the lane; the rest of the header opens the task's chat.
+  const toggle =
+    `<g class="toggle" data-toggle="${esc(t.id)}" tabindex="0" role="button" aria-expanded="${!l.collapsed}" aria-label="${esc(`${fold} ${l.head.key}`)}"><title>${fold}</title>` +
+    `<rect class="hit" x="0" y="${y}" width="${SIZE.dotX - 5}" height="${SIZE.headH - 2}"/>` +
+    `<path class="chevron" d="${l.collapsed ? `M${SIZE.pad} ${y + 5} L${SIZE.pad + 4} ${y + 9} L${SIZE.pad} ${y + 13}` : `M${SIZE.pad - 2} ${y + 7} L${SIZE.pad + 2} ${y + 11} L${SIZE.pad + 6} ${y + 7}`}"/></g>`
   const head =
     `<g class="lane-head" data-task="${esc(t.id)}" tabindex="0" role="button" aria-label="${esc(`${l.head.key} ${t.title}: ${STATE_TEXT[l.state]}, click to open its chat`)}">` +
     `<title>${esc(`${l.head.key} · ${t.title}\n${t.bot} · ${STATE_TEXT[l.state]} · click to open its chat`)}</title>` +
-    `<rect class="hit" x="0" y="${y}" width="${width}" height="${SIZE.headH - 2}"/>` +
-    `<circle class="state ${l.state}" cx="${SIZE.pad + 4}" cy="${y + 9}" r="4"/>` +
-    `<text class="key" x="${SIZE.pad + 14}" y="${y + 13}">${esc(l.head.key)}</text>` +
+    `<rect class="hit" x="${SIZE.dotX - 5}" y="${y}" width="${width - SIZE.dotX + 5}" height="${SIZE.headH - 2}"/>` +
+    `<circle class="state ${l.state}" cx="${SIZE.dotX}" cy="${y + 9}" r="4"/>` +
+    `<text class="key" x="${SIZE.keyX}" y="${y + 13}">${esc(l.head.key)}</text>` +
     `<text class="title" x="${l.head.titleX}" y="${y + 13}">${esc(l.head.title)}</text>` +
     `<text class="age" x="${width - SIZE.pad}" y="${y + 13}">${esc(l.head.age)}</text></g>`
+  const rule = y > SIZE.pad ? `<line class="rule" x1="0" y1="${y - SIZE.laneGap / 2}" x2="${width}" y2="${y - SIZE.laneGap / 2}"/>` : ''
+  if (l.collapsed) return `<g class="lane collapsed ${l.state}" data-lane="${esc(t.id)}">${rule}${toggle}${head}</g>`
   const edges = l.edges
     .map((e) => {
       const kind = e.waitingSince !== null ? 'waiting' : e.recent ? 'recent' : 'plain'
@@ -66,8 +74,7 @@ function laneSvg(l: Lane, width: number, now: number): string {
   const last = l.nodes[l.nodes.length - 1]
   const spine = `<line class="spine" x1="${first.x}" y1="${l.cy}" x2="${last.x}" y2="${l.cy}"/>`
   const nodes = l.nodes.map((n) => nodeSvg(n, l.cy, t.id)).join('')
-  const rule = y > SIZE.pad ? `<line class="rule" x1="0" y1="${y - SIZE.laneGap / 2}" x2="${width}" y2="${y - SIZE.laneGap / 2}"/>` : ''
-  return `<g class="lane ${l.state}" data-lane="${esc(t.id)}">${rule}${head}${spine}${edges}${nodes}</g>`
+  return `<g class="lane ${l.state}" data-lane="${esc(t.id)}">${rule}${toggle}${head}${spine}${edges}${nodes}</g>`
 }
 
 /** Bot colours in the palette (CSS classes c0..c7). */

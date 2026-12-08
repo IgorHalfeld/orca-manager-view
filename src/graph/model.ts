@@ -26,6 +26,9 @@ export const estimate: Measure = (text, px, bold) => text.length * px * (bold ? 
 
 export const SIZE = {
   pad: 8,
+  /** Header: chevron at pad, state dot at dotX, key at keyX. */
+  dotX: 22,
+  keyX: 32,
   head: 12,
   headH: 20,
   label: 10,
@@ -86,6 +89,8 @@ export interface LaneEdge {
 export interface Lane {
   task: TaskRow
   state: ChipState
+  /** Folded to its header: no nodes or edges drawn. */
+  collapsed: boolean
   top: number
   height: number
   cy: number
@@ -394,11 +399,12 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   const key = t.linearKey ?? `#${t.number}`
   const lastAt = lastActivity(t)
   const age = ago(now - lastAt)
-  const titleX = SIZE.pad + 14 + measure(key, SIZE.head, true) + 6
+  const titleX = SIZE.keyX + measure(key, SIZE.head, true) + 6
   const titleRoom = width - SIZE.pad - measure(age, SIZE.label, false) - 10 - titleX
   return {
     task: t,
     state,
+    collapsed: false,
     top,
     height: SIZE.headH + arcSpace + SIZE.chatR * 2 + SIZE.labelsH,
     cy,
@@ -408,7 +414,8 @@ export function layoutLane(t: TaskRow, top: number, width: number, now: number, 
   }
 }
 
-export function buildGraph(s: Snapshot, f: GraphFilters, now: number, width: number, measure: Measure = estimate): Graph {
+/** `collapsed`: task ids folded to their header. */
+export function buildGraph(s: Snapshot, f: GraphFilters, now: number, width: number, measure: Measure = estimate, collapsed: ReadonlySet<string> = new Set()): Graph {
   const tasks = filterTasks(s, f).sort((a, b) => lastActivity(b) - lastActivity(a))
   // Colours follow the bot list, so a bot keeps its colour between redraws.
   const names = s.bots.map((b) => b.name)
@@ -417,12 +424,13 @@ export function buildGraph(s: Snapshot, f: GraphFilters, now: number, width: num
   let y = SIZE.pad
   for (const t of tasks) {
     const lane = layoutLane(t, y, width, now, colorOf, measure)
+    if (collapsed.has(t.id)) Object.assign(lane, { collapsed: true, height: SIZE.headH })
     lanes.push(lane)
     y += lane.height + SIZE.laneGap
   }
   const involved = new Set(s.tasks.filter((t) => t.open).flatMap((t) => [...botsOf(t)]))
   const idle = names.filter((b) => !involved.has(b) && (!f.bot || f.bot === b))
-  const drawn = new Set(lanes.flatMap((l) => l.nodes.map((n) => n.color)))
+  const drawn = new Set(lanes.filter((l) => !l.collapsed).flatMap((l) => l.nodes.map((n) => n.color)))
   const open = s.tasks.filter((t) => t.open && (!f.bot || botsOf(t).has(f.bot)))
   return {
     width,

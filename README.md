@@ -25,6 +25,7 @@ A live diagram of everything your Orca bots are doing. A product-owner bot hands
   - gray: waiting on its own wait note;
   - green: done (only with "closed" on).
 - **Clicks.** Click a chat node to open that chat (`orca bot chats open <chat> --bot <bot> --focus`), the PR pill to open the PR, or a lane's header to open the task's chat. Hover a header for a small card with the steps and what blocks it. Bots with no open task sit in one line under the legend.
+- **Collapse.** The chevron at the left of a lane's header folds the lane to its header line; click it again to unfold. "Collapse all" / "Expand all" folds every lane the filters show. Folded lanes are kept in the plugin's storage, so they stay folded across reloads (ids of tasks that are gone are dropped).
 - Everything is laid out in real pixels for the panel's width: 12px headers, 10px labels, nothing stretched.
 - **Details** tab: one compact row per task, with its step tracker and Chat, PR and Linear buttons.
 - At the top: how many tasks need you, how many are blocked, the bot filter, "only blocked" and "closed".

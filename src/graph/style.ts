@@ -20,6 +20,10 @@ label.toggle { display: inline-flex; gap: 4px; align-items: center; color: var(-
 .graph { display: block; overflow: visible; }
 .lane .rule { stroke: var(--orca-border); stroke-width: 1; }
 .lane-head { cursor: pointer; outline: none; }
+.toggle { cursor: pointer; outline: none; }
+.toggle .hit { fill: transparent; }
+.toggle:hover .hit, .toggle:focus .hit { fill: var(--orca-accent); opacity: .5; }
+.chevron { fill: none; stroke: var(--orca-muted-foreground); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .lane-head .hit { fill: transparent; }
 .lane-head:hover .hit, .lane-head:focus .hit { fill: var(--orca-accent); opacity: .5; }
 .lane-head .key { font-size: 12px; font-weight: 600; fill: var(--orca-foreground); }

@@ -7,9 +7,12 @@ import { cardHtml, detailsHtml, esc, legendHtml, renderSvg } from './render'
 import { STYLE } from './style'
 
 const FILTERS_KEY = 'graphFilters'
+const COLLAPSED_KEY = 'collapsedLanes'
 
 let snapshot: Snapshot | null = null
 let filters: GraphFilters = { ...DEFAULT_GRAPH_FILTERS }
+/** Task ids whose lane is folded to its header. */
+let collapsed = new Set<string>()
 let tab: 'diagram' | 'details' = 'diagram'
 let note: { tone: 'neutral' | 'danger'; text: string } | null = null
 let failure: string | null = null
@@ -55,7 +58,7 @@ function render(): void {
   const s = snapshot
   // Lay out to the panel's real width: sizes stay in px, nothing is stretched.
   const width = Math.max(240, (app.clientWidth || document.documentElement.clientWidth) - 24)
-  const graph = s ? buildGraph(s, filters, now, width, measure) : null
+  const graph = s ? buildGraph(s, filters, now, width, measure, collapsed) : null
   const bots = s?.bots ?? []
   const botOptions = [`<option value="">All bots</option>`, ...bots.map((b) => `<option value="${esc(b.name)}"${b.name === filters.bot ? ' selected' : ''}>${esc(b.name)}</option>`)]
   const errors = s?.errors ?? []
@@ -82,6 +85,9 @@ function render(): void {
     `<div class="controls"><select data-action="bot" aria-label="Bot">${botOptions.join('')}</select>` +
     `<label class="toggle"><input type="checkbox" data-action="blocked"${filters.onlyBlocked ? ' checked' : ''}>only blocked</label>` +
     `<label class="toggle"><input type="checkbox" data-action="closed"${filters.showClosed ? ' checked' : ''}>closed</label>` +
+    (tab === 'diagram' && graph?.lanes.length
+      ? `<button data-action="fold">${graph.lanes.every((l) => l.collapsed) ? 'Expand all' : 'Collapse all'}</button>`
+      : '') +
     `<span class="tabs" role="tablist"><button role="tab" data-tab="diagram" aria-selected="${tab === 'diagram'}">Diagram</button><button role="tab" data-tab="details" aria-selected="${tab === 'details'}">Details</button></span></div>` +
     (failure ? `<div class="error">${esc(failure)}</div>` : '') +
     (errors.length ? `<div class="error" title="${esc(errors.map((e) => e.message).join('\n'))}">${esc(errors[0].message)}${errors.length > 1 ? ` (+${errors.length - 1})` : ''}</div>` : '') +
@@ -124,6 +130,20 @@ async function openUrl(url: string): Promise<void> {
   render()
 }
 
+function saveCollapsed(next: Set<string>): void {
+  // Only ids still in the snapshot are kept, so closed tasks do not pile up.
+  const live = new Set(snapshot?.tasks.map((t) => t.id) ?? [])
+  collapsed = new Set([...next].filter((id) => live.has(id)))
+  void orca.storage.set(COLLAPSED_KEY, [...collapsed] as never).catch(() => {})
+  render()
+}
+
+function toggleLane(id: string): void {
+  const next = new Set(collapsed)
+  if (!next.delete(id)) next.add(id)
+  saveCollapsed(next)
+}
+
 function saveFilters(next: GraphFilters): void {
   const scopeChanged = next.showClosed !== filters.showClosed
   filters = next
@@ -163,6 +183,8 @@ app.addEventListener('click', (ev) => {
     if (t) void openChat(t)
     return
   }
+  const toggle = el.closest('svg [data-toggle]')
+  if (toggle) return toggleLane(toggle.getAttribute('data-toggle')!)
   const chatNode = el.closest('svg [data-chat]')
   if (chatNode) return void openChatOf(chatNode.getAttribute('data-bot')!, chatNode.getAttribute('data-chat')!)
   const prNode = el.closest('svg [data-pr]')
@@ -183,6 +205,13 @@ app.addEventListener('click', (ev) => {
     return render()
   }
   if (action === 'refresh') void refresh()
+  if (action === 'fold') {
+    const ids = snapshot ? filterTasks(snapshot, filters).map((t) => t.id) : []
+    const allFolded = ids.every((id) => collapsed.has(id))
+    const next = new Set(collapsed)
+    for (const id of ids) allFolded ? next.delete(id) : next.add(id)
+    saveCollapsed(next)
+  }
 })
 
 app.addEventListener('change', (ev) => {
@@ -195,6 +224,11 @@ app.addEventListener('change', (ev) => {
 
 app.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Enter' && ev.key !== ' ') return
+  const toggle = (ev.target as Element).closest('svg [data-toggle]')
+  if (toggle) {
+    ev.preventDefault()
+    return toggleLane(toggle.getAttribute('data-toggle')!)
+  }
   const chatNode = (ev.target as Element).closest('svg [data-chat]')
   if (chatNode) {
     ev.preventDefault()
@@ -251,10 +285,12 @@ async function start(): Promise<void> {
     render()
   })
   orca.on('theme', () => render())
-  const [cached, saved] = await Promise.all([
+  const [cached, saved, folded] = await Promise.all([
     orca.storage.get(STORAGE_KEYS.snapshot).catch(() => null),
-    orca.storage.get(FILTERS_KEY).catch(() => null)
+    orca.storage.get(FILTERS_KEY).catch(() => null),
+    orca.storage.get(COLLAPSED_KEY).catch(() => null)
   ])
+  if (Array.isArray(folded)) collapsed = new Set(folded.filter((id): id is string => typeof id === 'string'))
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) filters = { ...DEFAULT_GRAPH_FILTERS, ...(saved as Partial<GraphFilters>) }
   if (isSnapshot(cached)) take(cached)
   loading = !snapshot
